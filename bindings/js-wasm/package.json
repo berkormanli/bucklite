@@ -1,0 +1,33 @@
+{
+  "name": "@bucklite/wasm",
+  "version": "0.1.0",
+  "description": "WASM wire codecs + wa-sqlite hybrid pager + Cloudflare R2 bridge for Bucklite",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "default": "./dist/errors.js"
+    },
+    "./workers": {
+      "types": "./dist/workers.d.ts",
+      "default": "./dist/workers.js"
+    }
+  },
+  "files": [
+    "pkg",
+    "dist"
+  ],
+  "scripts": {
+    "build:rust": "cargo build --release --target wasm32-unknown-unknown --manifest-path Cargo.toml && wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/bucklite_js_wasm.wasm",
+    "build:ts": "tsc -p tsconfig.json",
+    "build": "pnpm run build:rust && pnpm run build:ts"
+  },
+  "dependencies": {
+    "@journeyapps/wa-sqlite": "^2.0.11"
+  }
+}

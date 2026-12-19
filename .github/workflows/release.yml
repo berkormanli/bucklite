@@ -1,0 +1,146 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-crates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          for crate in bucklite-core bucklite-storage bucklite-sqlite bucklite-fs bucklite bucklite-ffi; do
+            cargo publish -p "$crate" --locked || true
+            sleep 15
+          done
+
+  build-npm-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @bucklite/native build -- --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: bindings/js-native/*.node
+
+  publish-npm:
+    needs: build-npm-native
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - run: |
+          find artifacts -name '*.node' -exec cp {} bindings/js-native/ \;
+      - run: cargo install wasm-pack --locked
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:wasm && pnpm build:sdk
+      - env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          pnpm --filter @bucklite/native publish --access public --no-git-checks
+          pnpm --filter @bucklite/wasm publish --access public --no-git-checks
+          pnpm --filter bucklite publish --access public --no-git-checks
+
+  publish-pypi:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: publish
+          args: --release --manifest-path bindings/python/Cargo.toml --find-interpreter
+        env:
+          MATURIN_PYPI_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+
+  publish-go-and-ffi:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            suffix: darwin-arm64
+            lib: target/release/libbucklite_ffi.dylib
+          - os: ubuntu-latest
+            suffix: linux-amd64
+            lib: target/release/libbucklite_ffi.so
+          - os: windows-latest
+            suffix: windows-amd64
+            lib: target/release/bucklite_ffi.dll
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p bucklite-ffi
+      - shell: bash
+        run: |
+          mkdir -p dist/include
+          cp "${{ matrix.lib }}" dist/
+          cp crates/bucklite-ffi/include/bucklite.h dist/include/
+          tar -czf "bucklite-ffi-${{ matrix.suffix }}.tar.gz" -C dist .
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: bucklite-ffi-${{ matrix.suffix }}.tar.gz
+      - name: Tag Go submodule
+        if: matrix.suffix == 'linux-amd64' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG="bindings/go/${GITHUB_REF_NAME}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG"
+          git push origin "$TAG"

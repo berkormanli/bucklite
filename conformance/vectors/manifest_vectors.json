@@ -1,0 +1,14 @@
+{
+  "chunk_raw_hash": "aed728054918c291d2c819a8b36d3d319a54e7ff28fcf938556cb3919c3a64ce",
+  "chunk_raw_len": 2048,
+  "chunk_zstd_hash": "b8b84d9fad8d75d86b1449f8fa5a36d7fb7f577b76afe3ccd58bc3913e7d7066",
+  "chunk_zstd_len": 5200,
+  "delta_page_count": 9,
+  "delta_sample_page": 33,
+  "delta_min_tx": 31,
+  "delta_max_tx": 40,
+  "snap_page_count": 20,
+  "snap_txid": 30,
+  "change_batch_seq": 108,
+  "change_batch_ops": 1
+}

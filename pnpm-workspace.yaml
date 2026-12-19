@@ -1,0 +1,4 @@
+packages:
+  - "bindings/js-*"
+  - "examples/*"
+  - "conformance/worker"

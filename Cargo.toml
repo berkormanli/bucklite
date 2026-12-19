@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/bucklite-core",
+    "crates/bucklite-storage",
+    "crates/bucklite-sqlite",
+    "crates/bucklite-fs",
+    "crates/bucklite-ffi",
+    "crates/bucklite",
+    "examples/rust-cli",
+]
+exclude = [
+    "bindings/js-native",
+    "bindings/js-wasm",
+    "bindings/python",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+blake3 = "1.8"
+crc32c = "0.6"
+zstd = "0.14"
+ruzstd = "0.9"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+ciborium = "0.2"
+thiserror = "2.0"
+hex = "0.4"
+uuid = { version = "1.29", features = ["serde"] }
+bytes = "1.12"
+async-trait = "0.1"
+futures = "0.3"
+parking_lot = "0.13"
+tracing = "0.1"
+tokio = { version = "1.54", features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+object_store = { version = "0.14", default-features = false, features = ["aws"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "functions"] }
+libsqlite3-sys = { version = "0.41", default-features = false, features = ["bundled"] }
+tempfile = "3.27"
+
+bucklite-core = { path = "crates/bucklite-core" }
+bucklite-storage = { path = "crates/bucklite-storage" }
+bucklite-sqlite = { path = "crates/bucklite-sqlite" }
+bucklite-fs = { path = "crates/bucklite-fs" }
+bucklite-ffi = { path = "crates/bucklite-ffi" }
+bucklite = { path = "crates/bucklite" }

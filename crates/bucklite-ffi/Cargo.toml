@@ -1,0 +1,18 @@
+[package]
+name = "bucklite-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Stable C-ABI surface for Bucklite (Go CGO and native FFI consumers)"
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+bucklite.workspace = true
+bytes.workspace = true
+futures.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

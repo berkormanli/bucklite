@@ -1,0 +1,25 @@
+[package]
+name = "bucklite-js-native"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "NAPI-RS native addon for Bucklite (Node, Bun, Deno)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bucklite = { path = "../../crates/bucklite" }
+futures = "0.3"
+napi = { version = "3", features = ["async", "tokio_rt", "serde-json"] }
+napi-derive = "3"
+parking_lot = "0.13"
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+
+[build-dependencies]
+napi-build = "2"
+
+[profile.release]
+lto = true
+strip = "symbols"

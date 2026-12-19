@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo check -p bucklite-core --target wasm32-unknown-unknown
+      - run: cargo test --workspace
+      - run: cargo run -p bucklite-cli -- demo
+
+  js-ts-workers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - uses: oven-sh/setup-bun@v2
+      - uses: denoland/setup-deno@v2
+      - run: cargo install wasm-pack --locked
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:native
+      - run: pnpm build:wasm
+      - run: pnpm build:sdk
+      - run: pnpm --filter bucklite-worker-example typecheck
+      - run: pnpm --filter bucklite-conformance-worker typecheck
+      - run: pnpm test:node
+      - run: pnpm test:bun
+      - run: pnpm test:deno
+      - run: pnpm test:worker
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv bindings/python/.venv
+      - run: uv pip install --python bindings/python/.venv/bin/python maturin pytest apsw
+      - run: |
+          VIRTUAL_ENV="$PWD/bindings/python/.venv" \
+            bindings/python/.venv/bin/maturin develop --release --manifest-path bindings/python/Cargo.toml
+      - run: bindings/python/.venv/bin/pytest -v bindings/python/tests
+      - run: bindings/python/.venv/bin/python examples/python-rag-store/rag_store.py
+
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: bindings/go/go.mod
+      - run: cargo build --release -p bucklite-ffi
+      - run: cd bindings/go && go test -v -race ./...
+      - run: cd examples/go-service && go run .
+
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - uses: oven-sh/setup-bun@v2
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: bindings/go/go.mod
+      - run: cargo install wasm-pack --locked
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:native && pnpm build:wasm && pnpm build:sdk
+      - run: cargo build --release -p bucklite-ffi
+      - run: cargo build -p bucklite-cli
+      - run: uv venv bindings/python/.venv
+      - run: uv pip install --python bindings/python/.venv/bin/python maturin pytest apsw
+      - run: |
+          VIRTUAL_ENV="$PWD/bindings/python/.venv" \
+            bindings/python/.venv/bin/maturin develop --release --manifest-path bindings/python/Cargo.toml
+      - run: pnpm test:conformance

@@ -1,0 +1,26 @@
+{
+  "name": "bucklite-workspace",
+  "private": true,
+  "packageManager": "pnpm@10.29.2",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build:native": "pnpm --filter @bucklite/native build",
+    "build:wasm": "pnpm --filter @bucklite/wasm build",
+    "build:sdk": "pnpm --filter bucklite build",
+    "test:node": "node bindings/js-sdk/test/integration.mjs",
+    "test:bun": "bun bindings/js-sdk/test/integration.mjs",
+    "test:deno": "deno run --allow-all --node-modules-dir=auto bindings/js-sdk/test/integration.mjs",
+    "test:worker": "node examples/cloudflare-worker/test/verify-wrangler.mjs",
+    "test:conformance": "node conformance/run_conformance.mjs",
+    "minio:up": "docker compose -f examples/minio-smoke/docker-compose.yml up -d --wait",
+    "minio:down": "docker compose -f examples/minio-smoke/docker-compose.yml down -v",
+    "test:minio": "node examples/minio-smoke/test-minio.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  },
+  "workspaces": ["bindings/js-*", "examples/*", "conformance/worker"]
+}

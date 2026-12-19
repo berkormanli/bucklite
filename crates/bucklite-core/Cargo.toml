@@ -1,0 +1,26 @@
+[package]
+name = "bucklite-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure, WASM-compatible wire format codecs, manifests, HLC, and LRU cache for Bucklite"
+
+[dependencies]
+blake3.workspace = true
+crc32c.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ciborium.workspace = true
+thiserror.workspace = true
+hex.workspace = true
+uuid.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+zstd.workspace = true
+uuid = { workspace = true, features = ["v7"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+ruzstd.workspace = true
+
+[dev-dependencies]
+ruzstd.workspace = true

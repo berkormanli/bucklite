@@ -1,0 +1,16 @@
+{
+  "node_id": "node-berlin-02",
+  "latest_seq": 108,
+  "hlc_max": "1766130000450:0002:node-berlin-02",
+  "updated_at": 1766130000455,
+  "changes": [
+    {
+      "seq": 107,
+      "key": "db/changes/node-berlin-02/0000019b3c4a0000-0000006b.chg"
+    },
+    {
+      "seq": 108,
+      "key": "db/changes/node-berlin-02/0000019b3c4a015e-0000006c.chg"
+    }
+  ]
+}

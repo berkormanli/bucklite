@@ -1,0 +1,32 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "bucklite-worker-example",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-19",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "bucklite-dev"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "VAULT_WRITER",
+        "class_name": "VaultWriter"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["VaultWriter"]
+    }
+  ]
+}

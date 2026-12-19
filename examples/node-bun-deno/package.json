@@ -1,0 +1,9 @@
+{
+  "name": "bucklite-example-node-bun-deno",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "bucklite": "workspace:*"
+  }
+}

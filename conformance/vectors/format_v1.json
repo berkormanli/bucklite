@@ -1,0 +1,9 @@
+{
+  "spec_version": 1,
+  "hash_algo": "blake3",
+  "fs_chunk_size": 2097152,
+  "db_page_size": 4096,
+  "db_block_pages": 16,
+  "compression": "zstd",
+  "sync_mode": "single_writer"
+}

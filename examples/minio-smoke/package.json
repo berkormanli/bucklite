@@ -1,0 +1,14 @@
+{
+  "name": "bucklite-minio-smoke",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "up": "docker compose up -d --wait",
+    "down": "docker compose down -v",
+    "test": "node test-minio.mjs"
+  },
+  "dependencies": {
+    "bucklite": "workspace:*"
+  }
+}

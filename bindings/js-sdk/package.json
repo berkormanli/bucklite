@@ -1,0 +1,33 @@
+{
+  "name": "bucklite",
+  "version": "0.1.0",
+  "description": "Unified TypeScript SDK for Bucklite (Node, Bun, Deno, Cloudflare Workers)",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "workerd": "./dist/workers.js",
+      "default": "./dist/index.js"
+    },
+    "./wasm": {
+      "types": "./dist/wasm.d.ts",
+      "default": "./dist/wasm.js"
+    },
+    "./workers": {
+      "types": "./dist/workers.d.ts",
+      "default": "./dist/workers.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node test/integration.mjs"
+  },
+  "dependencies": {
+    "@bucklite/native": "workspace:*",
+    "@bucklite/wasm": "workspace:*"
+  }
+}

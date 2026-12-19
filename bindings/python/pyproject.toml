@@ -1,0 +1,28 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "bucklite"
+version = "0.1.0"
+description = "S3/R2-backed App-Level VFS and chunked SQLite sync engine"
+requires-python = ">=3.10"
+license = { text = "MIT OR Apache-2.0" }
+authors = [{ name = "Bucklite Contributors" }]
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+
+[project.optional-dependencies]
+apsw = ["apsw>=3.45"]
+dev = ["pytest>=8.0", "maturin>=1.7"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "bucklite._native"
+features = ["pyo3/extension-module"]

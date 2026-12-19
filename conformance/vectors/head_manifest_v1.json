@@ -1,0 +1,24 @@
+{
+  "spec_version": 1,
+  "epoch": 1,
+  "txid": 42,
+  "page_size": 4096,
+  "page_count": 1024,
+  "writer_id": "node-us-east-1",
+  "updated_at": 1766130000000,
+  "snapshot": {
+    "txid": 30,
+    "key": "db/snapshots/000000000000001e.snap",
+    "dir_offset": 4192000,
+    "dir_len": 2304
+  },
+  "segments": [
+    {
+      "min_tx": 31,
+      "max_tx": 40,
+      "key": "db/ltx/00000001/000000000000001f-0000000000000028.ltx",
+      "dir_offset": 84200,
+      "dir_len": 412
+    }
+  ]
+}
