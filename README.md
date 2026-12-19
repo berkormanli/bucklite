@@ -1,4 +1,15 @@
-# Bucklite
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding-pack/lockup/svg/bucklite-lockup-color-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="branding-pack/lockup/svg/bucklite-lockup-color.svg">
+    <img alt="Bucklite" src="branding-pack/lockup/svg/bucklite-lockup-color.svg" width="360">
+  </picture>
+</p>
+
+<p align="center">
+  <strong>S3/R2-backed App-Level VFS &amp; chunked SQLite sync engine</strong><br>
+  Rust · Node / Bun / Deno · Cloudflare Workers · Python · Go
+</p>
 
 **Bucklite** is an S3/R2-backed **App-Level Virtual Filesystem (VFS)** and **chunked SQLite sync engine** built on a single Rust core with idiomatic SDKs for **Node / Bun / Deno**, **Cloudflare Workers**, **Python**, **Go**, and **Rust**.
 
@@ -70,6 +81,7 @@ await vault.close();
 | `bindings/` | `js-native`, `js-wasm`, `js-sdk`, `python`, `go` |
 | `examples/` | [`rust-cli`](examples/rust-cli), [`node-bun-deno`](examples/node-bun-deno), [`cloudflare-worker`](examples/cloudflare-worker), [`python-rag-store`](examples/python-rag-store), [`go-service`](examples/go-service), [`minio-smoke`](examples/minio-smoke) |
 | `conformance/` | 9 golden Wire Format v1 vectors + live 5-runtime interop suite (`run_conformance.mjs`) |
+| `branding-pack/` | Production brand kit: SVG/PNG symbols, lockups, wordmarks, favicon/PWA pack, app icons, and GitHub social previews ([Brand Guide](branding-pack/README.md)) |
 | `.github/workflows/` | [`ci.yml`](.github/workflows/ci.yml) and [`release.yml`](.github/workflows/release.yml) |
 
 ---
@@ -113,3 +125,13 @@ cargo build --release -p bucklite-ffi
 # Live 5-runtime conformance: Rust -> Python -> Node/Bun -> Cloudflare Worker -> Go
 pnpm test:conformance
 ```
+
+---
+
+## Brand Assets
+
+| Symbol | Horizontal Lockup |
+| :---: | :---: |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="branding-pack/symbol/svg/bucklite-symbol-color-dark.svg"><source media="(prefers-color-scheme: light)" srcset="branding-pack/symbol/svg/bucklite-symbol-color.svg"><img alt="Bucklite symbol" src="branding-pack/symbol/svg/bucklite-symbol-color.svg" width="56"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="branding-pack/lockup/svg/bucklite-lockup-color-dark.svg"><source media="(prefers-color-scheme: light)" srcset="branding-pack/lockup/svg/bucklite-lockup-color.svg"><img alt="Bucklite lockup" src="branding-pack/lockup/svg/bucklite-lockup-color.svg" width="200"></picture> |
+
+All SVG/PNG variants (colour, dark mode, mono cobalt, black, reversed white), the web/PWA [`favicon-pack/`](branding-pack/favicon-pack/), and GitHub Social Preview cards in [`social/`](branding-pack/social/) are documented in [`branding-pack/README.md`](branding-pack/README.md).

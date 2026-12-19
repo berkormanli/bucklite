@@ -1,0 +1,46 @@
+{
+  "brand": "Bucklite",
+  "tagline": "S3/R2-backed SQLite VFS & chunked sync engine",
+  "brief": "Quill Vessel pairs a flared bucket silhouette with the rising SQLite feather plume carved in negative space \u2014 locked in the SQLite Cobalt & Sky palette.",
+  "adjectives": [
+    "durable",
+    "familiar",
+    "lightweight",
+    "crisp",
+    "developer-first"
+  ],
+  "industry": "software",
+  "nav": [
+    "Docs",
+    "SDKs",
+    "GitHub"
+  ],
+  "brand_color": "#2EA8E6",
+  "tile_color": "#0F4C81",
+  "greyscale": false,
+  "final": true,
+  "deck_title": "final brand identity \u2014 SQLite Cobalt & Sky",
+  "concepts": [
+    {
+      "name": "Quill Vessel \u2014 SQLite Cobalt & Sky",
+      "symbol": "../symbol/svg/bucklite-symbol-color.svg",
+      "lockup": "../lockup/svg/bucklite-lockup-color.svg",
+      "symbol_on_tile": "../symbol/svg/bucklite-symbol-color-tile.svg",
+      "symbol_on_dark": "../symbol/svg/bucklite-symbol-color-dark.svg",
+      "lockup_on_dark": "../lockup/svg/bucklite-lockup-color-dark.svg",
+      "idea": "Deep cobalt anchors the bucket with SQLite heritage while sky cyan lifts the feather plume cleanly across light and dark developer surfaces.",
+      "rationale": [
+        "Light UI: #0F4C81 bucket + #2EA8E6 plume + #0F172A outlined wordmark.",
+        "Dark UI (#0D1117): #3B82F6 bucket + #7DD3FC plume + #F8FAFC outlined wordmark.",
+        "Full SVG + PNG exports, one-colour black/cobalt, reversed white, and web/PWA favicon pack included.",
+        "100/100 svg_audit score on symbol \u00b7 zero live <text> \u00b7 zero gradients."
+      ]
+    }
+  ],
+  "recommendation": "All production assets live inside branding-pack/. Use *-color.* on light UI, *-color-dark.* on dark UI, *-white.* on dark solid fills, and favicon-pack/ for web & PWA headers.",
+  "next_steps": [
+    "Optional: embed bucklite-lockup-color.svg / -dark.svg in the repository README.md using <picture>.",
+    "Optional: copy favicon-pack/ into your documentation site root.",
+    "Run a formal trademark check prior to commercial launch."
+  ]
+}

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">Bucklite symbol — cobalt monochrome</title>
+  <g fill="#0F4C81">
+    <path d="M 40 80 H 162 C 127 112 98 153 84 206 C 110 198 134 185 154 166 L 139 170 C 157 154 172 135 182 114 L 168 119 C 179 106 187 93 194 80 H 216 C 223 80 228 85 228 92 C 228 99 223 104 216 104 H 208 L 190 206 C 187 220 175 230 160 230 H 96 C 81 230 69 220 66 206 L 48 104 H 40 C 33 104 28 99 28 92 C 28 85 33 80 40 80 Z"/>
+    <path d="M 162 76 C 179 49 204 30 230 22 C 231 45 218 66 198 82 L 194 76 L 203.2 60 C 189 67 175 73 162 76 Z"/>
+  </g>
+</svg>
