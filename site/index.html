@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bucklite — S3/R2-Backed App-Level VFS &amp; Chunked SQLite Sync</title>
+  <meta name="description" content="Unify object storage and relational SQLite on S3 or Cloudflare R2. One Rust core with idiomatic SDKs for Node/Bun/Deno, Cloudflare Workers, Python, Go, and Rust.">
+
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem("color-scheme") ?? "light dark";
+    } catch {}
+  </script>
+
+  <link rel="icon" href="favicon.ico" sizes="48x48">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="manifest" href="site.webmanifest">
+  <meta name="theme-color" content="#0F4C81">
+
+  <meta property="og:title" content="Bucklite — S3/R2-Backed App-Level VFS &amp; Chunked SQLite Sync">
+  <meta property="og:description" content="S3 is your disk. SQLite is your index. Zero external coordinator required.">
+  <meta property="og:image" content="assets/bucklite-social-preview-dark.png">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-logo" href="index.html" aria-label="Bucklite home">
+        <img class="brand-light" src="assets/bucklite-lockup-color.svg" alt="Bucklite" width="108" height="36">
+        <img class="brand-dark" src="assets/bucklite-lockup-color-dark.svg" alt="Bucklite" width="108" height="36">
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <button class="menu-button" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"/>
+          </svg>
+          <span>Menu</span>
+        </button>
+
+        <ul id="site-menu" class="site-menu" popover="auto">
+          <li><a href="index.html" aria-current="page">Overview</a></li>
+          <li><a href="docs.html">Docs</a></li>
+          <li><a href="https://github.com/berkormanli/bucklite" target="_blank" rel="noopener noreferrer">GitHub ↗</a></li>
+        </ul>
+      </nav>
+
+      <div class="header-actions">
+        <button class="theme-toggle" type="button" data-theme-toggle>
+          <span class="theme-opt-dark">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/>
+            </svg>
+            <span class="sr-only">Switch to dark theme</span>
+          </span>
+          <span class="theme-opt-light">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/>
+            </svg>
+            <span class="sr-only">Switch to light theme</span>
+          </span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero" aria-labelledby="hero-heading">
+      <div class="shell hero-grid">
+        <div class="hero-copy">
+          <p class="meta-kicker">Wire Format v1 · Zero external coordinator</p>
+          <h1 id="hero-heading" class="hero-title">
+            S3 is your disk.<br>SQLite is your index.
+          </h1>
+          <p class="hero-lead">
+            <strong>Bucklite</strong> turns any S3 or Cloudflare R2 bucket into an app-level virtual filesystem and incrementally synced SQLite database. One Rust core, five language SDKs.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="docs.html">How to Use →</a>
+            <a class="btn btn-secondary" href="#quickstart">Jump to Quickstart</a>
+          </div>
+          <p class="runtime-list"><span>SDKs:</span> Rust · Node / Bun / Deno · Cloudflare Workers · Python · Go</p>
+        </div>
+
+        <!-- Interactive Architecture Blueprint -->
+        <aside id="architecture" class="blueprint-card" aria-label="Interactive architecture diagram">
+          <div class="bp-header">
+            <span>Architecture Blueprint</span>
+            <span>S3 / R2 · BKC1 · LTX / CHG</span>
+          </div>
+          <div class="bp-modes" role="group" aria-label="Select data flow">
+            <button type="button" class="bp-mode-btn" data-arch-mode="write" aria-pressed="true">1. File Write</button>
+            <button type="button" class="bp-mode-btn" data-arch-mode="read" aria-pressed="false">2. Range Read</button>
+            <button type="button" class="bp-mode-btn" data-arch-mode="sync" aria-pressed="false">3. Sync CAS/CRDT</button>
+          </div>
+          <div class="bp-canvas">
+            <div class="bp-flow">
+              <div class="bp-node is-active" data-arch-node="sdk">
+                <span class="bp-node-kicker">App SDK</span>
+                <span class="bp-node-title">vault.fs &amp; db</span>
+                <span class="bp-node-sub">TS · Workers · Rust · Py · Go</span>
+              </div>
+              <div class="bp-arrow" aria-hidden="true">→</div>
+              <div class="bp-node is-active" data-arch-node="local">
+                <span class="bp-node-kicker">Hybrid Pager</span>
+                <span class="bp-node-title">SQLite + LRU</span>
+                <span class="bp-node-sub">_vfs_nodes · _vfs_chunks · 4 KiB pages</span>
+              </div>
+              <div class="bp-arrow" aria-hidden="true">→</div>
+              <div class="bp-node is-active" data-arch-node="s3">
+                <span class="bp-node-kicker">Object Store</span>
+                <span class="bp-node-title">S3 / R2 Bucket</span>
+                <span class="bp-node-sub">chunks/fs/ · db/ltx/ · manifests/</span>
+              </div>
+            </div>
+            <div class="bp-log" data-arch-log aria-live="polite"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Engineering Metrics -->
+    <div class="shell metric-strip" role="region" aria-label="Key technical specifications">
+      <div class="metric-cell">
+        <span class="metric-val">2 MiB</span>
+        <span class="metric-lbl">Default BLAKE3 content-addressed chunks</span>
+      </div>
+      <div class="metric-cell">
+        <span class="metric-val">16-page</span>
+        <span class="metric-lbl">zstd SQLite blocks fetched via HTTP Range</span>
+      </div>
+      <div class="metric-cell">
+        <span class="metric-val">0</span>
+        <span class="metric-lbl">External coordinators (native If-Match CAS)</span>
+      </div>
+      <div class="metric-cell">
+        <span class="metric-val">5 → 1</span>
+        <span class="metric-lbl">Language SDKs sharing one Rust wire core</span>
+      </div>
+    </div>
+
+    <!-- Core Capabilities -->
+    <section class="section" aria-labelledby="cap-heading">
+      <div class="shell">
+        <div class="section-head">
+          <span class="section-kicker">Core Architecture</span>
+          <h2 id="cap-heading" class="section-title">Designed for object storage latency.</h2>
+          <p class="section-desc">
+            Metadata lookups stay instant in local SQLite while immutable, deduplicated data chunks stream directly to S3 or Cloudflare R2.
+          </p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-cell">
+            <span class="feature-label">Virtual Filesystem</span>
+            <h3>App-Level VFS (<code>vault.fs</code>)</h3>
+            <p>
+              POSIX-style paths, streaming reads/writes, and byte-range fetches. Files split into immutable <code>BKC1</code> chunks uploaded before the SQLite metadata commit, so crashes never leave broken directory trees and <code>rename()</code> copies zero S3 objects.
+            </p>
+            <div class="feature-api">writeFile · readRange · openReadStream · openWriteStream · readdir · rename · unlink</div>
+          </article>
+
+          <article class="feature-cell">
+            <span class="feature-label">SQLite Pager</span>
+            <h3>Hybrid Local + On-Demand Fetching</h3>
+            <p>
+              Open multi-gigabyte vaults immediately using <code>hydration: "background"</code> or <code>"on_demand"</code>. A cache miss fetches a 16-page compressed block in a single HTTP <code>Range</code> GET for spatial prefetching.
+            </p>
+            <div class="feature-api">eager · background · on_demand (default on Workers)</div>
+          </article>
+
+          <article class="feature-cell">
+            <span class="feature-label">Edge Runtime</span>
+            <h3>Cloudflare Workers &amp; Native R2</h3>
+            <p>
+              <code>@bucklite/wasm</code> runs <code>wa-sqlite</code> directly against an <code>R2Bucket</code> binding with zero S3 signing overhead, fast range reads, and Mode B multi-writer <code>.chg</code> emission at the edge.
+            </p>
+            <div class="feature-api">env.BUCKET.get(key, { range }) · 32 MiB LRU cap</div>
+          </article>
+
+          <article class="feature-cell">
+            <span class="feature-label">Integrity &amp; Interop</span>
+            <h3>Verified Checksums Across 5 Runtimes</h3>
+            <p>
+              Every chunk, snapshot, LTX segment, and CRDT change-set carries a little-endian CRC-32C checksum and 64-hex BLAKE3 hash. All five SDKs pass a live cross-runtime conformance suite writing in Rust and reading everywhere else.
+            </p>
+            <div class="feature-api">Rust → Python → Node / Bun → Cloudflare Worker → Go → Python</div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Multi-Language Quickstart -->
+    <section id="quickstart" class="section section-alt" aria-labelledby="qs-heading">
+      <div class="shell">
+        <div class="section-head">
+          <span class="section-kicker">5-Runtime Quickstart</span>
+          <h2 id="qs-heading" class="section-title">One conceptual API across every language.</h2>
+          <p class="section-desc">
+            Switch tabs to see the exact idiomatic snippet for your runtime. Need full installation and configuration details? <a href="docs.html#install">Open the How to Use guide →</a>
+          </p>
+        </div>
+
+        <div class="tabs">
+          <div class="tablist" focusgroup="tablist nomemory" aria-label="Quickstart language">
+            <button type="button" role="tab" id="qs-ts-tab" aria-selected="true" focusgroupstart>TypeScript (Node / Bun / Deno)</button>
+            <button type="button" role="tab" id="qs-cf-tab" aria-selected="false">Cloudflare Workers</button>
+            <button type="button" role="tab" id="qs-rs-tab" aria-selected="false">Rust</button>
+            <button type="button" role="tab" id="qs-py-tab" aria-selected="false">Python</button>
+            <button type="button" role="tab" id="qs-go-tab" aria-selected="false">Go</button>
+          </div>
+
+          <div class="tabpanels">
+            <div role="tabpanel" aria-labelledby="qs-ts-tab" tabindex="0">
+              <div class="panel-inner">
+                <div class="code-surface">
+                  <div class="code-head">
+                    <span class="code-title">quickstart.ts</span>
+                    <button type="button" class="copy-btn" data-copy>Copy</button>
+                  </div>
+                  <pre><code><span class="tok-kw">import</span> { openVault } <span class="tok-kw">from</span> <span class="tok-str">"bucklite"</span>;
+
+<span class="tok-kw">const</span> vault = <span class="tok-kw">await</span> <span class="tok-fn">openVault</span>({
+  bucket: <span class="tok-str">"s3://my-bucket/app-data"</span>,
+  syncMode: <span class="tok-str">"single_writer"</span>,
+  hydration: <span class="tok-str">"background"</span>,
+  localCacheDir: <span class="tok-str">"./.bucklite-cache"</span>,
+});
+
+<span class="tok-cm">// App-Level VFS (immutable chunks in S3/R2, metadata in synced SQLite)</span>
+<span class="tok-kw">await</span> vault.fs.<span class="tok-fn">writeFile</span>(<span class="tok-str">"/reports/q4.pdf"</span>, pdfBytes);
+<span class="tok-kw">const</span> entries = <span class="tok-kw">await</span> vault.fs.<span class="tok-fn">readdir</span>(<span class="tok-str">"/reports"</span>);
+
+<span class="tok-cm">// Relational SQLite (same DB, synced incrementally)</span>
+<span class="tok-kw">await</span> vault.db.<span class="tok-fn">execute</span>(
+  <span class="tok-str">"INSERT INTO reports (id, path, title) VALUES (?, ?, ?)"</span>,
+  [id, <span class="tok-str">"/reports/q4.pdf"</span>, <span class="tok-str">"Q4 Report"</span>],
+);
+
+<span class="tok-kw">await</span> vault.<span class="tok-fn">sync</span>();
+<span class="tok-kw">await</span> vault.<span class="tok-fn">close</span>();</code></pre>
+                </div>
+              </div>
+            </div>
+
+            <div role="tabpanel" aria-labelledby="qs-cf-tab" hidden="until-found">
+              <div class="panel-inner">
+                <div class="code-surface">
+                  <div class="code-head">
+                    <span class="code-title">src/index.ts — Cloudflare Worker</span>
+                    <button type="button" class="copy-btn" data-copy>Copy</button>
+                  </div>
+                  <pre><code><span class="tok-kw">import</span> { openVault } <span class="tok-kw">from</span> <span class="tok-str">"@bucklite/wasm"</span>;
+
+<span class="tok-kw">export default</span> {
+  <span class="tok-kw">async</span> <span class="tok-fn">fetch</span>(request: <span class="tok-type">Request</span>, env: { BUCKET: <span class="tok-type">R2Bucket</span> }) {
+    <span class="tok-kw">const</span> vault = <span class="tok-kw">await</span> <span class="tok-fn">openVault</span>({
+      bucket: env.BUCKET,           <span class="tok-cm">// native R2 binding (zero S3 signing)</span>
+      hydration: <span class="tok-str">"on_demand"</span>,       <span class="tok-cm">// fetch only hot 16-page blocks</span>
+      maxCacheBytes: <span class="tok-num">32</span> * <span class="tok-num">1024</span> * <span class="tok-num">1024</span>,
+    });
+
+    <span class="tok-kw">const</span> rows = <span class="tok-kw">await</span> vault.db.<span class="tok-fn">query</span>(<span class="tok-str">"SELECT name, size FROM _vfs_nodes"</span>);
+    <span class="tok-kw">const</span> slice = <span class="tok-kw">await</span> vault.fs.<span class="tok-fn">readRange</span>(<span class="tok-str">"/reports/q4.pdf"</span>, <span class="tok-num">0</span>, <span class="tok-num">4096</span>);
+    <span class="tok-kw">await</span> vault.<span class="tok-fn">close</span>();
+
+    <span class="tok-kw">return</span> Response.<span class="tok-fn">json</span>({ count: rows.length, previewBytes: slice.byteLength });
+  },
+};</code></pre>
+                </div>
+              </div>
+            </div>
+
+            <div role="tabpanel" aria-labelledby="qs-rs-tab" hidden="until-found">
+              <div class="panel-inner">
+                <div class="code-surface">
+                  <div class="code-head">
+                    <span class="code-title">main.rs</span>
+                    <button type="button" class="copy-btn" data-copy>Copy</button>
+                  </div>
+                  <pre><code><span class="tok-kw">let</span> vault = bucklite::<span class="tok-fn">open_vault</span>(
+    VaultConfig::<span class="tok-fn">s3</span>(<span class="tok-str">"s3://my-bucket/app"</span>)
+        .<span class="tok-fn">sync_mode</span>(SyncMode::SingleWriter)
+        .<span class="tok-fn">hydration</span>(Hydration::Background),
+).<span class="tok-kw">await</span>?;
+
+vault.<span class="tok-fn">fs</span>().<span class="tok-fn">write_file</span>(<span class="tok-str">"/hello.txt"</span>, b<span class="tok-str">"hello world"</span>).<span class="tok-kw">await</span>?;
+<span class="tok-kw">let</span> rows = vault.<span class="tok-fn">db</span>().<span class="tok-fn">query</span>(<span class="tok-str">"SELECT * FROM _vfs_nodes"</span>, ()).<span class="tok-kw">await</span>?;
+vault.<span class="tok-fn">sync</span>().<span class="tok-kw">await</span>?;</code></pre>
+                </div>
+              </div>
+            </div>
+
+            <div role="tabpanel" aria-labelledby="qs-py-tab" hidden="until-found">
+              <div class="panel-inner">
+                <div class="code-surface">
+                  <div class="code-head">
+                    <span class="code-title">app.py</span>
+                    <button type="button" class="copy-btn" data-copy>Copy</button>
+                  </div>
+                  <pre><code><span class="tok-kw">from</span> bucklite <span class="tok-kw">import</span> open_vault
+
+vault = <span class="tok-fn">open_vault</span>(
+    bucket=<span class="tok-str">"s3://my-bucket/app"</span>,
+    sync_mode=<span class="tok-str">"single_writer"</span>,
+    hydration=<span class="tok-str">"background"</span>,
+)
+
+vault.fs.<span class="tok-fn">write_file</span>(<span class="tok-str">"/hello.txt"</span>, b<span class="tok-str">"hello world"</span>)
+rows = vault.db.<span class="tok-fn">query</span>(<span class="tok-str">"SELECT id, name FROM _vfs_nodes"</span>)
+vault.<span class="tok-fn">sync</span>()
+vault.<span class="tok-fn">close</span>()</code></pre>
+                </div>
+              </div>
+            </div>
+
+            <div role="tabpanel" aria-labelledby="qs-go-tab" hidden="until-found">
+              <div class="panel-inner">
+                <div class="code-surface">
+                  <div class="code-head">
+                    <span class="code-title">main.go</span>
+                    <button type="button" class="copy-btn" data-copy>Copy</button>
+                  </div>
+                  <pre><code>vault, err := bucklite.<span class="tok-fn">OpenVault</span>(ctx, bucklite.Config{
+    Bucket:    <span class="tok-str">"s3://my-bucket/app"</span>,
+    SyncMode:  bucklite.SingleWriter,
+    Hydration: bucklite.Background,
+})
+<span class="tok-kw">defer</span> vault.<span class="tok-fn">Close</span>()
+
+_, err = vault.FS.<span class="tok-fn">WriteFile</span>(ctx, <span class="tok-str">"/hello.txt"</span>, []byte(<span class="tok-str">"hello world"</span>))
+err = vault.<span class="tok-fn">Sync</span>(ctx)</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Wire Format Blueprint -->
+    <section class="section" aria-labelledby="wire-heading">
+      <div class="shell">
+        <div class="section-head">
+          <span class="section-kicker">Wire Format v1</span>
+          <h2 id="wire-heading" class="section-title">Inspectable binary envelopes &amp; immutable keys.</h2>
+          <p class="section-desc">
+            Every object written under <code>chunks/</code> or <code>db/</code> is write-once and little-endian, so buckets stay cache-friendly and cross-language safe.
+          </p>
+        </div>
+
+        <div class="wire-grid">
+          <div class="ruler-card">
+            <h3><code>BKC1</code> File Chunk Envelope (<code>.chk</code>)</h3>
+            <div class="byte-ruler" role="img" aria-label="BKC1 binary envelope: 4 bytes magic, 1 byte flags, 4 bytes raw_len, 4 bytes crc32, N bytes payload">
+              <div class="byte-seg">
+                <span class="byte-off">0..4 (4 B)</span>
+                <span class="byte-name">magic</span>
+                <span class="byte-desc">ASCII "BKC1"</span>
+              </div>
+              <div class="byte-seg seg-flags">
+                <span class="byte-off">4 (1 B)</span>
+                <span class="byte-name">flags</span>
+                <span class="byte-desc">bit 0: zstd</span>
+              </div>
+              <div class="byte-seg">
+                <span class="byte-off">5..9 (4 B)</span>
+                <span class="byte-name">raw_len</span>
+                <span class="byte-desc">u32 LE</span>
+              </div>
+              <div class="byte-seg">
+                <span class="byte-off">9..13 (4 B)</span>
+                <span class="byte-name">crc32</span>
+                <span class="byte-desc">CRC-32C LE</span>
+              </div>
+              <div class="byte-seg seg-payload">
+                <span class="byte-off">13..N</span>
+                <span class="byte-name">payload</span>
+                <span class="byte-desc">raw or zstd (skips if larger)</span>
+              </div>
+            </div>
+            <p style="margin:0;font-size:0.9rem;color:var(--ink-muted)">
+              Content key: <code>chunks/fs/&lt;blake3[0..2]&gt;/&lt;blake3_64&gt;.chk</code> — deduplicated automatically across files and snapshots.
+            </p>
+          </div>
+
+          <div class="code-surface">
+            <div class="code-head">
+              <span class="code-title">S3 / R2 Bucket Key Layout</span>
+              <button type="button" class="copy-btn" data-copy>Copy</button>
+            </div>
+            <pre><code>&lt;prefix&gt;/
+├── format.json                     <span class="tok-cm"># Immutable spec_version = 1</span>
+├── chunks/fs/&lt;h[0..2]&gt;/&lt;h&gt;.chk    <span class="tok-cm"># Content-addressed file chunks</span>
+├── db/
+│   ├── snapshots/&lt;txid&gt;.snap       <span class="tok-cm"># Compacted base snapshot</span>
+│   ├── ltx/&lt;epoch&gt;/&lt;min&gt;-&lt;max&gt;.ltx <span class="tok-cm"># Mode A: Single-Writer</span>
+│   └── changes/&lt;node_id&gt;/&lt;hlc&gt;.chg <span class="tok-cm"># Mode B: Multi-Writer</span>
+├── manifests/
+│   ├── head.json                   <span class="tok-cm"># CAS-guarded (If-Match)</span>
+│   └── nodes/&lt;node_id&gt;.json        <span class="tok-cm"># Per-node HLC watermark</span>
+└── gc/sweep-&lt;unix_ms&gt;.json         <span class="tok-cm"># Optional audit log</span></code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sync Modes Comparison -->
+    <section id="sync-modes" class="section section-alt" aria-labelledby="sync-heading">
+      <div class="shell">
+        <div class="section-head">
+          <span class="section-kicker">Replication Protocols</span>
+          <h2 id="sync-heading" class="section-title">Choose single-writer CAS or multi-writer CRDT.</h2>
+          <p class="section-desc">
+            Bucklite supports two first-class sync modes defined once in <code>format.json</code>. Both use S3/R2 directly with zero external consensus cluster.
+          </p>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="sync-cap" class="table-wrapper">
+          <table style="--label-2:'Mode A: Single-Writer (LTX)';--label-3:'Mode B: Multi-Writer (CRDT/HLC)'">
+            <caption id="sync-cap">Sync Mode Comparison — Mode A vs Mode B</caption>
+            <thead>
+              <tr>
+                <th>Property</th>
+                <th>Mode A: Single-Writer (LTX)</th>
+                <th>Mode B: Multi-Writer (CRDT / HLC)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th>Coordination</th>
+                <td>CAS conditional PUT on <code>manifests/head.json</code> (<code>If-Match</code>)</td>
+                <td>Lock-free per-node <code>.chg</code> batches &amp; <code>manifests/nodes/&lt;id&gt;.json</code></td>
+              </tr>
+              <tr>
+                <th>Conflict Handling</th>
+                <td>Prevents split-brain via <code>ERR_FENCED</code> on stale writer</td>
+                <td>Cell-level Last-Write-Wins (LWW) using Hybrid Logical Clocks</td>
+              </tr>
+              <tr>
+                <th>SQLite Fidelity</th>
+                <td>Full arbitrary DDL, triggers, FTS5, views, and raw 4 KiB pages</td>
+                <td>Logical row/column replication on trigger-enabled user tables</td>
+              </tr>
+              <tr>
+                <th>Workers Pattern</th>
+                <td>Durable Object primary writer + stateless <code>on_demand</code> readers</td>
+                <td>Stateless edge Workers emit <code>.chg</code> batches straight to R2</td>
+              </tr>
+              <tr>
+                <th>Best Fit</th>
+                <td>Single-primary apps, CMS/docs, read-heavy edge replicas</td>
+                <td>Local-first apps, multi-region edge writes, offline sync</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Split -->
+    <section class="section">
+      <div class="shell cta-split">
+        <div>
+          <h2>Ready to run your first vault?</h2>
+          <p>
+            Read the documentation for installation, full API reference, Cloudflare Workers R2 bindings, error codes, and the local Docker Compose MinIO smoke test.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="docs.html">Read the Docs →</a>
+            <a class="btn btn-secondary" href="docs.html#minio">Try with Local MinIO</a>
+          </div>
+        </div>
+
+        <div class="code-surface">
+          <div class="code-head">
+            <span class="code-title">Try Locally with MinIO</span>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
+          </div>
+          <pre><code><span class="tok-prompt">$ </span>pnpm minio:up
+<span class="tok-prompt">$ </span>pnpm test:minio
+<span class="tok-prompt">$ </span>pnpm test:conformance
+<span class="tok-prompt">$ </span>pnpm minio:down</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <div class="footer-brand">
+        <img class="brand-light" src="assets/bucklite-symbol-color.svg" alt="" width="24" height="24">
+        <img class="brand-dark" src="assets/bucklite-symbol-color-dark.svg" alt="" width="24" height="24">
+        <span><strong>Bucklite</strong> · S3/R2-backed VFS &amp; chunked SQLite sync</span>
+      </div>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="docs.html">How to Use</a>
+        <a href="docs.html#config">Configuration</a>
+        <a href="docs.html#errors">Error Codes</a>
+        <a href="https://github.com/berkormanli/bucklite" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/berkormanli/bucklite/tree/main/branding-pack" target="_blank" rel="noopener noreferrer">Brand Pack</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
