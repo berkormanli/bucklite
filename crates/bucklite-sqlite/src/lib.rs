@@ -11,5 +11,6 @@ pub use db::{SqliteDb, SqliteDbConfig};
 pub use mode_b::ModeBState;
 pub use pager::PagerState;
 pub use types::{
-    CompactOptions, CompactResult, ExecuteResult, HydrationStatus, SqlRow, SqlValue, SyncResult,
+    CompactOptions, CompactResult, ExecuteResult, HydrationStatus, RestorePoint, RestoreResult,
+    RestoreTarget, SqlRow, SqlValue, SyncResult,
 };

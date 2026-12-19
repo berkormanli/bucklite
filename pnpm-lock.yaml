@@ -23,12 +23,13 @@ importers:
 
   bindings/js-sdk:
     dependencies:
-      '@bucklite/native':
-        specifier: workspace:*
-        version: link:../js-native
       '@bucklite/wasm':
         specifier: workspace:*
         version: link:../js-wasm
+    optionalDependencies:
+      '@bucklite/native':
+        specifier: workspace:*
+        version: link:../js-native
 
   bindings/js-wasm:
     dependencies:

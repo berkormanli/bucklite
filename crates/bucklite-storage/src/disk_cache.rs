@@ -1,5 +1,7 @@
 use bucklite_core::lru::ByteLruCache;
-use bucklite_core::{BuckliteError, Result, hash_bytes};
+use bucklite_core::{
+    BuckliteError, EncryptionKey, Result, decrypt_cache_blob, encrypt_cache_blob, hash_bytes,
+};
 use parking_lot::Mutex;
 use std::fs;
 use std::io::Write;
@@ -12,12 +14,30 @@ use std::time::SystemTime;
 pub struct DiskCacheStore {
     root: PathBuf,
     index: Mutex<ByteLruCache<String, PathBuf>>,
+    encryption_key: Option<EncryptionKey>,
     tmp_seq: AtomicU64,
 }
 
 impl DiskCacheStore {
     /// Opens (creating if needed) a persistent cache directory bounded by `max_bytes`.
     pub fn open(root: impl AsRef<Path>, max_bytes: usize) -> Result<Self> {
+        Self::open_inner(root, max_bytes, None)
+    }
+
+    /// Opens a persistent cache directory encrypting every cached blob with `BKE1` AES-256-GCM.
+    pub fn open_encrypted(
+        root: impl AsRef<Path>,
+        max_bytes: usize,
+        key: EncryptionKey,
+    ) -> Result<Self> {
+        Self::open_inner(root, max_bytes, Some(key))
+    }
+
+    fn open_inner(
+        root: impl AsRef<Path>,
+        max_bytes: usize,
+        encryption_key: Option<EncryptionKey>,
+    ) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         fs::create_dir_all(&root).map_err(|e| {
             BuckliteError::storage(format!(
@@ -95,6 +115,7 @@ impl DiskCacheStore {
         Ok(Self {
             root,
             index: Mutex::new(cache),
+            encryption_key,
             tmp_seq: AtomicU64::new(0),
         })
     }
@@ -115,7 +136,17 @@ impl DiskCacheStore {
             idx.get(&hash).cloned()?
         };
         match fs::read(&path) {
-            Ok(bytes) => Some(bytes),
+            Ok(bytes) => match &self.encryption_key {
+                Some(key) => match decrypt_cache_blob(key, key_str_ref(&hash), &bytes) {
+                    Ok(pt) => Some(pt),
+                    Err(_) => {
+                        self.index.lock().remove(&hash);
+                        let _ = fs::remove_file(&path);
+                        None
+                    }
+                },
+                None => Some(bytes),
+            },
             Err(_) => {
                 self.index.lock().remove(&hash);
                 None
@@ -131,6 +162,17 @@ impl DiskCacheStore {
         }
 
         let hash = Self::key_hash(key);
+        let stored_owned;
+        let payload: &[u8] = match &self.encryption_key {
+            Some(ek) => {
+                stored_owned = encrypt_cache_blob(ek, key_str_ref(&hash), data)?;
+                &stored_owned
+            }
+            None => data,
+        };
+        if payload.len() > max_bytes {
+            return Ok(());
+        }
         let final_path = self.path_for_hash(&hash);
         let shard_dir = final_path.parent().unwrap();
         fs::create_dir_all(shard_dir).map_err(|e| {
@@ -143,7 +185,7 @@ impl DiskCacheStore {
             let mut file = fs::File::create(&tmp_path).map_err(|e| {
                 BuckliteError::storage(format!("failed to create cache temp file: {e}"))
             })?;
-            if let Err(e) = file.write_all(data) {
+            if let Err(e) = file.write_all(payload) {
                 let _ = fs::remove_file(&tmp_path);
                 return Err(BuckliteError::storage(format!(
                     "failed to write cache temp file: {e}"
@@ -159,9 +201,9 @@ impl DiskCacheStore {
 
         let to_remove = {
             let mut idx = self.index.lock();
-            idx.insert(hash.clone(), final_path.clone(), data.len());
+            idx.insert(hash.clone(), final_path.clone(), payload.len());
             // Reap any evicted files tracked on disk by scanning mismatch only when tight.
-            if idx.current_bytes() + data.len() >= idx.max_bytes() {
+            if idx.current_bytes() + payload.len() >= idx.max_bytes() {
                 Some(idx.max_bytes())
             } else {
                 None
@@ -219,6 +261,10 @@ impl DiskCacheStore {
             }
         }
     }
+}
+
+fn key_str_ref(hash: &str) -> &str {
+    hash
 }
 
 #[cfg(test)]

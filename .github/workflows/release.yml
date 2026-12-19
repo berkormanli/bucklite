@@ -31,8 +31,15 @@ jobs:
         include:
           - os: macos-latest
             target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            use_napi_cross: true
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
@@ -50,6 +57,8 @@ jobs:
           node-version: "22"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - if: matrix.use_napi_cross
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: pnpm --filter @bucklite/native build -- --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
@@ -75,15 +84,37 @@ jobs:
           cache: pnpm
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
-      - run: |
-          find artifacts -name '*.node' -exec cp {} bindings/js-native/ \;
-      - run: cargo install wasm-pack --locked
+          path: bindings/js-native/artifacts
+      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - run: pnpm install --frozen-lockfile
+      - name: Assemble per-platform native npm packages
+        run: |
+          pnpm --filter @bucklite/native create-npm-dirs
+          pnpm --filter @bucklite/native artifacts -- --dir artifacts --output-dir npm
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const pkgPath = "bindings/js-native/package.json";
+            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+            const npmDir = "bindings/js-native/npm";
+            const optDeps = {};
+            for (const entry of fs.readdirSync(npmDir).sort()) {
+              const subPkgPath = path.join(npmDir, entry, "package.json");
+              if (!fs.existsSync(subPkgPath)) continue;
+              const sub = JSON.parse(fs.readFileSync(subPkgPath, "utf8"));
+              optDeps[sub.name] = pkg.version;
+            }
+            pkg.optionalDependencies = optDeps;
+            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+            console.log("Injected optionalDependencies:", optDeps);
+          '
       - run: pnpm build:wasm && pnpm build:sdk
       - env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          for dir in bindings/js-native/npm/*; do
+            [ -f "$dir/package.json" ] && (cd "$dir" && pnpm publish --access public --no-git-checks || true)
+          done
           pnpm --filter @bucklite/native publish --access public --no-git-checks
           pnpm --filter @bucklite/wasm publish --access public --no-git-checks
           pnpm --filter bucklite publish --access public --no-git-checks

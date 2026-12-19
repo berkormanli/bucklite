@@ -2,8 +2,9 @@
 //! to Cloudflare Workers, browsers, Node, Bun, and Deno with zero OS dependencies.
 
 use bucklite_core::{
-    BucketFormat, BuckliteError, CellValue, ChangeBatch, ChangeOp, Compression, HeadManifest, Hlc,
-    LtxEncodeOptions, NodeManifest, keys,
+    BKE1_HEADER_LEN, Bke1FrameSpan, Bke1Header, BucketFormat, BuckliteError, CellValue,
+    ChangeBatch, ChangeOp, Compression, EncryptionKey, HeadManifest, Hlc, LtxEncodeOptions,
+    NodeManifest, keys,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -514,4 +515,155 @@ pub fn node_manifest_key(prefix: &str, node_id: &str) -> Result<String, JsValue>
 #[wasm_bindgen]
 pub fn nodes_manifest_prefix(prefix: &str) -> String {
     keys::nodes_manifest_prefix(prefix)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Bke1HeaderDto {
+    version: u8,
+    cipher: u8,
+    frame_size: u32,
+    plaintext_len: f64,
+    salt_hex: String,
+    nonce_prefix_hex: String,
+    flags: u16,
+}
+
+impl Bke1HeaderDto {
+    fn from_header(h: &Bke1Header) -> Self {
+        Self {
+            version: h.version,
+            cipher: h.cipher,
+            frame_size: h.frame_size,
+            plaintext_len: h.plaintext_len as f64,
+            salt_hex: hex::encode(h.salt),
+            nonce_prefix_hex: hex::encode(h.nonce_prefix),
+            flags: h.flags,
+        }
+    }
+
+    fn to_header(&self) -> Result<Bke1Header, JsValue> {
+        let salt_bytes = hex::decode(&self.salt_hex)
+            .map_err(|e| to_js_err(BuckliteError::corrupt_chunk(format!("invalid salt hex: {e}"))))?;
+        let nonce_bytes = hex::decode(&self.nonce_prefix_hex).map_err(|e| {
+            to_js_err(BuckliteError::corrupt_chunk(format!(
+                "invalid nonce prefix hex: {e}"
+            )))
+        })?;
+        let salt: [u8; 16] = salt_bytes
+            .try_into()
+            .map_err(|_| to_js_err(BuckliteError::corrupt_chunk("BKE1 salt must be 16 bytes")))?;
+        let nonce_prefix: [u8; 8] = nonce_bytes.try_into().map_err(|_| {
+            to_js_err(BuckliteError::corrupt_chunk(
+                "BKE1 nonce prefix must be 8 bytes",
+            ))
+        })?;
+        Ok(Bke1Header {
+            version: self.version,
+            cipher: self.cipher,
+            frame_size: self.frame_size,
+            plaintext_len: self.plaintext_len as u64,
+            salt,
+            nonce_prefix,
+            flags: self.flags,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Bke1FrameSpanDto {
+    first_frame: u32,
+    last_frame: u32,
+    ct_start: f64,
+    ct_end: f64,
+    plaintext_offset_in_first_frame: usize,
+    plaintext_range_len: usize,
+}
+
+#[wasm_bindgen]
+pub fn bke1_header_len() -> usize {
+    BKE1_HEADER_LEN
+}
+
+#[wasm_bindgen]
+pub fn encrypt_object_bke1(
+    master_key: &str,
+    object_key: &str,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, JsValue> {
+    let key = EncryptionKey::parse(master_key).map_err(to_js_err)?;
+    bucklite_core::encrypt_object(&key, object_key, plaintext).map_err(to_js_err)
+}
+
+#[wasm_bindgen]
+pub fn decrypt_object_bke1(
+    master_key: &str,
+    object_key: &str,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, JsValue> {
+    let key = EncryptionKey::parse(master_key).map_err(to_js_err)?;
+    bucklite_core::decrypt_object(&key, object_key, ciphertext).map_err(to_js_err)
+}
+
+#[wasm_bindgen]
+pub fn parse_bke1_header_json(bytes: &[u8]) -> Result<String, JsValue> {
+    let hdr = bucklite_core::parse_bke1_header(bytes).map_err(to_js_err)?;
+    serde_json::to_string(&Bke1HeaderDto::from_header(&hdr))
+        .map_err(|e| to_js_err(BuckliteError::internal(e.to_string())))
+}
+
+#[wasm_bindgen]
+pub fn bke1_ciphertext_range_json(
+    header_json: &str,
+    start: f64,
+    end: f64,
+) -> Result<Option<String>, JsValue> {
+    let hdr_dto: Bke1HeaderDto = serde_json::from_str(header_json)
+        .map_err(|e| to_js_err(BuckliteError::invalid_input(format!("invalid BKE1 header JSON: {e}"))))?;
+    let hdr = hdr_dto.to_header()?;
+    let span = bucklite_core::bke1_ciphertext_range_for_plaintext_range(
+        &hdr,
+        (start.max(0.0) as u64)..(end.max(0.0) as u64),
+    )
+    .map_err(to_js_err)?;
+    match span {
+        None => Ok(None),
+        Some(s) => {
+            let dto = Bke1FrameSpanDto {
+                first_frame: s.first_frame,
+                last_frame: s.last_frame,
+                ct_start: s.ciphertext_range.start as f64,
+                ct_end: s.ciphertext_range.end as f64,
+                plaintext_offset_in_first_frame: s.plaintext_offset_in_first_frame,
+                plaintext_range_len: s.plaintext_range_len,
+            };
+            serde_json::to_string(&dto)
+                .map(Some)
+                .map_err(|e| to_js_err(BuckliteError::internal(e.to_string())))
+        }
+    }
+}
+
+#[wasm_bindgen]
+pub fn decrypt_bke1_frames_range(
+    master_key: &str,
+    object_key: &str,
+    header_json: &str,
+    span_json: &str,
+    ciphertext_slice: &[u8],
+) -> Result<Vec<u8>, JsValue> {
+    let key = EncryptionKey::parse(master_key).map_err(to_js_err)?;
+    let hdr_dto: Bke1HeaderDto = serde_json::from_str(header_json)
+        .map_err(|e| to_js_err(BuckliteError::invalid_input(format!("invalid BKE1 header JSON: {e}"))))?;
+    let hdr = hdr_dto.to_header()?;
+    let span_dto: Bke1FrameSpanDto = serde_json::from_str(span_json)
+        .map_err(|e| to_js_err(BuckliteError::invalid_input(format!("invalid BKE1 span JSON: {e}"))))?;
+    let span = Bke1FrameSpan {
+        first_frame: span_dto.first_frame,
+        last_frame: span_dto.last_frame,
+        ciphertext_range: (span_dto.ct_start as u64)..(span_dto.ct_end as u64),
+        plaintext_offset_in_first_frame: span_dto.plaintext_offset_in_first_frame,
+        plaintext_range_len: span_dto.plaintext_range_len,
+    };
+    bucklite_core::decrypt_bke1_frames_range(&key, object_key, &hdr, &span, ciphertext_slice)
+        .map_err(to_js_err)
 }

@@ -1,7 +1,8 @@
 use bucklite::{
-    BuckliteError, Compression, ErrorCode, GcOptions, HydrationMode, MemoryStore, ObjectStore,
-    S3Credentials, SqlValue, SyncMode, Vault, VaultConfig, VfsConflictPolicy, VfsReadStream,
-    VfsWriteStream, WriteOptions, open_vault,
+    BuckliteError, Compression, DurabilityMode, EncryptionAlgorithm, EncryptionKey, ErrorCode,
+    GcOptions, HydrationMode, MemoryStore, ObjectStore, RestoreTarget, S3Credentials, SqlValue,
+    SyncMode, Vault, VaultConfig, VfsConflictPolicy, VfsReadStream, VfsWriteStream, WriteOptions,
+    open_vault,
 };
 use futures::StreamExt;
 use napi::bindgen_prelude::{Buffer, Error as NapiError, Result, Status};
@@ -45,6 +46,16 @@ fn parse_sync_mode(s: Option<&str>) -> Result<SyncMode> {
         "single_writer" => Ok(SyncMode::SingleWriter),
         "multi_writer" => Ok(SyncMode::MultiWriter),
         other => Err(invalid_arg(format!("invalid syncMode: {other:?}"))),
+    }
+}
+
+fn parse_durability(s: Option<&str>) -> Result<DurabilityMode> {
+    match s.unwrap_or("manual") {
+        "manual" => Ok(DurabilityMode::Manual),
+        "sync_on_commit" => Ok(DurabilityMode::SyncOnCommit),
+        other => Err(invalid_arg(format!(
+            "invalid durability: {other:?} (expected 'manual' or 'sync_on_commit')"
+        ))),
     }
 }
 
@@ -220,6 +231,9 @@ pub struct NativeVaultConfig {
     pub credentials: Option<NativeCredentials>,
     pub sync_mode: Option<String>,
     pub hydration: Option<String>,
+    pub durability: Option<String>,
+    pub encryption_key: Option<String>,
+    pub encryption_key_id: Option<String>,
     pub local_cache_dir: Option<String>,
     pub max_cache_bytes: Option<f64>,
     pub read_only: Option<bool>,
@@ -331,6 +345,36 @@ pub struct NativeHydrationStatus {
 }
 
 #[napi(object)]
+pub struct NativeEncryptionConfig {
+    pub algorithm: String,
+    pub key_id: Option<String>,
+}
+
+#[napi(object)]
+pub struct NativeRestoreTarget {
+    pub txid: Option<f64>,
+    pub timestamp_ms: Option<f64>,
+}
+
+#[napi(object)]
+pub struct NativeRestorePoint {
+    pub txid: f64,
+    pub min_tx: f64,
+    pub timestamp_ms: f64,
+    pub is_snapshot: bool,
+    pub page_count: u32,
+    pub key: String,
+}
+
+#[napi(object)]
+pub struct NativeRestoreResult {
+    pub restored_from_txid: f64,
+    pub new_txid: f64,
+    pub epoch: u32,
+    pub page_count: u32,
+}
+
+#[napi(object)]
 pub struct NativeBucketFormat {
     pub spec_version: u32,
     pub hash_algo: String,
@@ -339,6 +383,7 @@ pub struct NativeBucketFormat {
     pub db_block_pages: u32,
     pub compression: String,
     pub sync_mode: String,
+    pub encryption: Option<NativeEncryptionConfig>,
 }
 
 #[napi(object)]
@@ -420,6 +465,12 @@ impl NativeVault {
                 SyncMode::SingleWriter => "single_writer".to_string(),
                 SyncMode::MultiWriter => "multi_writer".to_string(),
             },
+            encryption: f.encryption.as_ref().map(|e| NativeEncryptionConfig {
+                algorithm: match e.algorithm {
+                    EncryptionAlgorithm::Aes256GcmBke1 => "aes256_gcm_bke1".to_string(),
+                },
+                key_id: e.key_id.clone(),
+            }),
         }
     }
 
@@ -447,6 +498,42 @@ impl NativeVault {
             pulled_tx_count: r.pulled_tx_count as f64,
             current_tx_id: r.current_txid as f64,
             merged_peer_nodes: r.merged_peer_nodes,
+        })
+    }
+
+    #[napi]
+    pub async fn list_restore_points(&self) -> Result<Vec<NativeRestorePoint>> {
+        let points = self.inner.list_restore_points().await.map_err(to_napi_err)?;
+        Ok(points
+            .into_iter()
+            .map(|p| NativeRestorePoint {
+                txid: p.txid as f64,
+                min_tx: p.min_tx as f64,
+                timestamp_ms: p.timestamp_ms as f64,
+                is_snapshot: p.is_snapshot,
+                page_count: p.page_count,
+                key: p.key,
+            })
+            .collect())
+    }
+
+    #[napi]
+    pub async fn restore(&self, target: NativeRestoreTarget) -> Result<NativeRestoreResult> {
+        let target = match (target.txid, target.timestamp_ms) {
+            (Some(t), None) if t >= 0.0 => RestoreTarget::TxId(t as u64),
+            (None, Some(ts)) if ts >= 0.0 => RestoreTarget::TimestampMs(ts as u64),
+            _ => {
+                return Err(invalid_arg(
+                    "restore target must specify exactly one of non-negative txid or timestampMs",
+                ));
+            }
+        };
+        let r = self.inner.restore(target).await.map_err(to_napi_err)?;
+        Ok(NativeRestoreResult {
+            restored_from_txid: r.restored_from_txid as f64,
+            new_txid: r.new_txid as f64,
+            epoch: r.epoch,
+            page_count: r.page_count,
         })
     }
 
@@ -693,7 +780,7 @@ pub async fn open_native_vault(config: NativeVaultConfig) -> Result<NativeVault>
             VaultConfig::with_store_prefix(store, prefix)
         }
     } else {
-        VaultConfig::s3(config.bucket)
+        VaultConfig::from_uri(config.bucket).map_err(to_napi_err)?
     };
 
     if let Some(ep) = config.endpoint {
@@ -711,10 +798,19 @@ pub async fn open_native_vault(config: NativeVaultConfig) -> Result<NativeVault>
     }
     cfg = cfg.sync_mode(parse_sync_mode(config.sync_mode.as_deref())?);
     cfg = cfg.hydration(parse_hydration(config.hydration.as_deref())?);
+    cfg = cfg.durability(parse_durability(config.durability.as_deref())?);
     cfg = cfg.compression(parse_compression(config.compression.as_deref())?);
     cfg = cfg.vfs_conflict_policy(parse_vfs_conflict_policy(
         config.vfs_conflict_policy.as_deref(),
     )?);
+
+    if let Some(raw_key) = config.encryption_key {
+        let key = EncryptionKey::parse(&raw_key).map_err(to_napi_err)?;
+        cfg = cfg.encryption_key(key);
+    }
+    if let Some(key_id) = config.encryption_key_id {
+        cfg = cfg.encryption_key_id(key_id);
+    }
 
     if let Some(dir) = config.local_cache_dir {
         cfg = cfg.local_cache_dir(dir);

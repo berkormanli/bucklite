@@ -7,7 +7,7 @@ import (
 	"log"
 	"os"
 
-	bucklite "github.com/bucklite/bucklite-go"
+	bucklite "github.com/berkormanli/bucklite/bindings/go"
 )
 
 func main() {

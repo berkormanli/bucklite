@@ -13,6 +13,7 @@ exclude = [
     "bindings/js-native",
     "bindings/js-wasm",
     "bindings/python",
+    "fuzz",
 ]
 
 [workspace.package]
@@ -23,6 +24,10 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 blake3 = "1.8"
 crc32c = "0.6"
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+zeroize = { version = "1.8", features = ["derive"] }
+getrandom = "0.2"
+proptest = "1.6"
 zstd = "0.14"
 ruzstd = "0.9"
 serde = { version = "1.0", features = ["derive"] }

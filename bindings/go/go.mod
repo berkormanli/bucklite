@@ -1,4 +1,4 @@
-module github.com/bucklite/bucklite-go
+module github.com/berkormanli/bucklite/bindings/go
 
 go 1.26.0
 

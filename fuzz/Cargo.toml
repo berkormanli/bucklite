@@ -1,0 +1,40 @@
+[package]
+name = "bucklite-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bucklite-core = { path = "../crates/bucklite-core" }
+
+[[bin]]
+name = "fuzz_chunk"
+path = "fuzz_targets/fuzz_chunk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ltx"
+path = "fuzz_targets/fuzz_ltx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_chg"
+path = "fuzz_targets/fuzz_chg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_bke1"
+path = "fuzz_targets/fuzz_bke1.rs"
+test = false
+doc = false
+bench = false

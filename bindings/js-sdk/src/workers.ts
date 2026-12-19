@@ -1,4 +1,5 @@
 import {
+  EncryptedObjectStore,
   isR2BucketLike,
   MemoryObjectStore,
   MetricsObjectStore,
@@ -8,15 +9,20 @@ import {
 } from "@bucklite/wasm/workers";
 import { BuckliteError, type Vault, type VaultConfig } from "./types.js";
 
-export { MemoryObjectStore, MetricsObjectStore, R2ObjectStore };
+export { EncryptedObjectStore, MemoryObjectStore, MetricsObjectStore, R2ObjectStore };
 export {
   BuckliteError,
+  type DurabilityMode,
+  type EncryptionConfig,
   type ErrorCode,
   type ExecuteResult,
   type FileStat,
   type GcOptions,
   type GcResult,
   type R2BucketLike,
+  type RestorePoint,
+  type RestoreResult,
+  type RestoreTarget,
   type SqlParam,
   type SyncResult,
   type Vault,
@@ -43,6 +49,9 @@ export async function openVault(config: VaultConfig): Promise<Vault> {
     syncMode: config.syncMode,
     vfsConflictPolicy: config.vfsConflictPolicy,
     hydration: config.hydration ?? "on_demand",
+    durability: config.durability,
+    encryptionKey: config.encryptionKey,
+    encryptionKeyId: config.encryptionKeyId,
     maxCacheBytes: config.maxCacheBytes ?? 32 * 1024 * 1024,
     readOnly: config.readOnly,
     nodeId: config.nodeId,

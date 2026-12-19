@@ -5,11 +5,12 @@ use crate::mode_b::{
 };
 use crate::pager::PagerState;
 use crate::types::{
-    CompactOptions, CompactResult, ExecuteResult, HydrationStatus, SqlRow, SqlValue, SyncResult,
+    CompactOptions, CompactResult, ExecuteResult, HydrationStatus, RestorePoint, RestoreResult,
+    RestoreTarget, SqlRow, SqlValue, SyncResult,
 };
 use crate::vfs::{VFS_NAME, register_instance, unregister_instance};
 use bucklite_core::{
-    BucketFormat, BuckliteError, HydrationMode, Result, SyncMode, VfsConflictPolicy,
+    BucketFormat, BuckliteError, DurabilityMode, HydrationMode, Result, SyncMode, VfsConflictPolicy,
 };
 use bucklite_storage::{DiskCacheStore, ObjectStore};
 use rusqlite::{Connection, OpenFlags, params_from_iter};
@@ -33,6 +34,7 @@ enum WorkerMsg {
 pub struct SqliteDbConfig {
     pub format: BucketFormat,
     pub hydration: HydrationMode,
+    pub durability: DurabilityMode,
     pub max_cache_bytes: usize,
     pub read_only: bool,
     pub writer_id: String,
@@ -41,12 +43,13 @@ pub struct SqliteDbConfig {
 }
 
 /// High-level async SQLite handle backed by the custom `"bucklite"` `sqlite3_vfs`
-/// and Mode A LTX hybrid pager (or Mode B CRDT/HLC logical change-set sync).
+/// and Mode A LTX hybrid pager (or experimental Mode B CRDT/HLC logical change-set sync).
 pub struct SqliteDb {
     db_name: String,
     store: Arc<dyn ObjectStore>,
     pager: Arc<PagerState>,
     mode_b: Option<ModeBState>,
+    durability: DurabilityMode,
     tx: mpsc::Sender<WorkerMsg>,
     worker: Option<JoinHandle<()>>,
     closed: AtomicBool,
@@ -212,6 +215,7 @@ impl SqliteDb {
             store,
             pager,
             mode_b,
+            durability: config.durability,
             tx,
             worker: Some(worker),
             closed: AtomicBool::new(false),
@@ -220,6 +224,10 @@ impl SqliteDb {
 
     pub fn format(&self) -> &BucketFormat {
         self.pager.format()
+    }
+
+    pub fn durability(&self) -> DurabilityMode {
+        self.durability
     }
 
     pub fn read_only(&self) -> bool {
@@ -270,16 +278,19 @@ impl SqliteDb {
                 "cannot run write transaction on read-only vault",
             ));
         }
-        self.with_connection(move |conn| {
-            let tx = conn
-                .transaction()
-                .map_err(|e| BuckliteError::sqlite(format!("BEGIN failed: {e}")))?;
-            let val = f(&tx)?;
-            tx.commit()
-                .map_err(|e| BuckliteError::sqlite(format!("COMMIT failed: {e}")))?;
-            Ok(val)
-        })
-        .await
+        let val = self
+            .with_connection(move |conn| {
+                let tx = conn
+                    .transaction()
+                    .map_err(|e| BuckliteError::sqlite(format!("BEGIN failed: {e}")))?;
+                let val = f(&tx)?;
+                tx.commit()
+                    .map_err(|e| BuckliteError::sqlite(format!("COMMIT failed: {e}")))?;
+                Ok(val)
+            })
+            .await?;
+        self.maybe_sync_on_commit().await?;
+        Ok(val)
     }
 
     /// Executes a DDL/DML SQL statement with positional parameters.
@@ -290,26 +301,29 @@ impl SqliteDb {
     ) -> Result<ExecuteResult> {
         let sql = sql.into();
         let read_only = self.read_only();
-        self.with_connection(move |conn| {
-            let mut stmt = conn
-                .prepare(&sql)
-                .map_err(|e| BuckliteError::sqlite(format!("prepare failed: {e}")))?;
-            if read_only && !stmt.readonly() {
-                return Err(BuckliteError::read_only(
-                    "cannot execute write SQL on read-only vault",
-                ));
-            }
-            let rows_affected = stmt
-                .execute(params_from_iter(params.iter()))
-                .map_err(|e| BuckliteError::sqlite(format!("execute failed: {e}")))?
-                as u64;
-            let last_insert_rowid = conn.last_insert_rowid();
-            Ok(ExecuteResult {
-                rows_affected,
-                last_insert_rowid,
+        let res = self
+            .with_connection(move |conn| {
+                let mut stmt = conn
+                    .prepare(&sql)
+                    .map_err(|e| BuckliteError::sqlite(format!("prepare failed: {e}")))?;
+                if read_only && !stmt.readonly() {
+                    return Err(BuckliteError::read_only(
+                        "cannot execute write SQL on read-only vault",
+                    ));
+                }
+                let rows_affected = stmt
+                    .execute(params_from_iter(params.iter()))
+                    .map_err(|e| BuckliteError::sqlite(format!("execute failed: {e}")))?
+                    as u64;
+                let last_insert_rowid = conn.last_insert_rowid();
+                Ok(ExecuteResult {
+                    rows_affected,
+                    last_insert_rowid,
+                })
             })
-        })
-        .await
+            .await?;
+        self.maybe_sync_on_commit().await?;
+        Ok(res)
     }
 
     /// Executes a SQL batch script (e.g., `CREATE TABLE ...; CREATE INDEX ...;`).
@@ -324,7 +338,31 @@ impl SqliteDb {
             conn.execute_batch(&sql)
                 .map_err(|e| BuckliteError::sqlite(format!("execute_batch failed: {e}")))
         })
-        .await
+        .await?;
+        self.maybe_sync_on_commit().await
+    }
+
+    async fn maybe_sync_on_commit(&self) -> Result<()> {
+        if self.durability != DurabilityMode::SyncOnCommit || self.read_only() {
+            return Ok(());
+        }
+        let in_autocommit = self
+            .with_connection(|conn| Ok(conn.is_autocommit()))
+            .await?;
+        if !in_autocommit {
+            return Ok(());
+        }
+        if self.mode_b.is_some() {
+            let has_pending = self
+                .with_connection(|conn| read_local_oplog(conn).map(|b| b.is_some()))
+                .await?;
+            if has_pending {
+                self.sync().await?;
+            }
+        } else if self.pager.has_dirty_pages() {
+            self.sync().await?;
+        }
+        Ok(())
     }
 
     /// Executes a `SELECT` query and returns all rows.
@@ -474,6 +512,29 @@ impl SqliteDb {
             });
         }
         self.pager.compact(opts).await
+    }
+
+    /// Lists all reconstructable Mode A point-in-time restore points in the bucket.
+    pub async fn list_restore_points(&self) -> Result<Vec<RestorePoint>> {
+        if self.mode_b.is_some() {
+            return Err(BuckliteError::invalid_input(
+                "list_restore_points is supported only in single_writer mode",
+            ));
+        }
+        self.pager.list_restore_points().await
+    }
+
+    /// Restores the Mode A database to a historical `txid` or timestamp (ms) by writing
+    /// a new forward snapshot and CAS-updating `manifests/head.json`, then reopening SQLite.
+    pub async fn restore(&self, target: RestoreTarget) -> Result<RestoreResult> {
+        if self.mode_b.is_some() {
+            return Err(BuckliteError::invalid_input(
+                "restore is supported only in single_writer mode",
+            ));
+        }
+        let res = self.pager.restore(target).await?;
+        self.reopen_connection().await?;
+        Ok(res)
     }
 
     async fn reopen_connection(&self) -> Result<()> {

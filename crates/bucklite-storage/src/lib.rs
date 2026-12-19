@@ -1,11 +1,17 @@
+#![forbid(unsafe_code)]
+
 pub mod disk_cache;
+pub mod encrypted;
 pub mod instrumented;
+pub mod local_dir;
 pub mod memory;
 pub mod prefix;
 pub mod s3;
 
 pub use disk_cache::DiskCacheStore;
+pub use encrypted::EncryptedStore;
 pub use instrumented::{MetricsSnapshot, MetricsStore};
+pub use local_dir::{LocalDirStore, parse_file_uri};
 pub use memory::MemoryStore;
 pub use prefix::PrefixedStore;
 pub use s3::{S3Config, S3Credentials, S3Store};

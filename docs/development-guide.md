@@ -10,7 +10,7 @@ This guide covers local toolchain setup, running S3/R2 locally, building all lan
 | :--- | :--- | :--- |
 | **Rust (`rustup`)** | 1.82+ | Core crates (`bucklite-*`), NAPI, PyO3, WASM |
 | **`wasm32-unknown-unknown` target** | Latest | `rustup target add wasm32-unknown-unknown` |
-| **`wasm-pack`** | 0.13+ | Building `@bucklite/wasm` for Cloudflare Workers |
+| **`wasm-bindgen-cli`** | 0.2.130 | Building `@bucklite/wasm` for Cloudflare Workers |
 | **Node.js + `pnpm`** | Node 22+, `pnpm` 9+ | JS/TS workspace & NAPI-RS builds (always use `pnpm`, not `npm`) |
 | **Bun & Deno** *(optional)* | Latest | Multi-runtime JS integration tests |
 | **Python + `uv` / `maturin`** | Python 3.10+ | Python wheel builds and `pytest` |

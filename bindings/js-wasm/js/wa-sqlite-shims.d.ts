@@ -55,6 +55,7 @@ declare module "@journeyapps/wa-sqlite/src/sqlite-api.js" {
     column_names(stmt: number): string[];
     column(stmt: number, iCol: number): SQLiteCompatibleType;
     changes(db: number): number;
+    get_autocommit(db: number): number;
     vfs_register(vfs: unknown, makeDefault?: boolean): number;
     create_function(
       db: number,

@@ -1,10 +1,13 @@
-use crate::types::{CompactOptions, CompactResult, HydrationStatus, SyncResult};
+use crate::types::{
+    CompactOptions, CompactResult, HydrationStatus, RestorePoint, RestoreResult, RestoreTarget,
+    SyncResult,
+};
 use bucklite_core::keys::{head_manifest_key, ltx_key, snapshot_key};
 use bucklite_core::lru::ByteLruCache;
 use bucklite_core::{
-    BucketFormat, BuckliteError, Compression, HeadManifest, LTX_TRAILER_LEN, LtxEncodeOptions,
-    PageDirectory, SPEC_VERSION, SegmentRef, SnapshotRef, decode_dir_and_trailer, decode_ltx_block,
-    encode_ltx,
+    BucketFormat, BuckliteError, Compression, HeadManifest, LTX_HEADER_LEN, LTX_TRAILER_LEN,
+    LtxEncodeOptions, LtxHeader, PageDirectory, SPEC_VERSION, SegmentRef, SnapshotRef,
+    decode_dir_and_trailer, decode_ltx_block, decode_ltx_header, decode_ltx_trailer, encode_ltx,
 };
 use bucklite_storage::{ConditionalGet, DiskCacheStore, ObjectStore, now_unix_ms};
 use bytes::Bytes;
@@ -1074,6 +1077,317 @@ impl PagerState {
         }
         Ok(deleted)
     }
+
+    /// Lists all reconstructable Mode A restore points discovered in `db/snapshots/` and `db/ltx/`.
+    pub async fn list_restore_points(&self) -> bucklite_core::Result<Vec<RestorePoint>> {
+        let entries = self.scan_db_objects().await?;
+        Ok(build_restore_points(&entries))
+    }
+
+    /// Restores the Mode A database to a historical `txid` or Unix timestamp (ms) by writing
+    /// a new forward snapshot at `current_txid + 1` in `epoch + 1` and CAS-swapping `head.json`.
+    pub async fn restore(&self, target: RestoreTarget) -> bucklite_core::Result<RestoreResult> {
+        if self.read_only {
+            return Err(BuckliteError::read_only(
+                "cannot restore a read-only Bucklite vault",
+            ));
+        }
+        if self.has_dirty_pages() {
+            return Err(BuckliteError::invalid_input(
+                "call sync() or discard local changes before restoring",
+            ));
+        }
+
+        let (current_manifest, current_etag) = {
+            let inner = self.inner.read();
+            let Some(m) = inner.manifest.clone() else {
+                return Err(BuckliteError::not_found(
+                    "cannot restore: vault has no committed transactions",
+                ));
+            };
+            let Some(e) = inner.manifest_etag.clone() else {
+                return Err(BuckliteError::not_found(
+                    "cannot restore: missing head.json ETag",
+                ));
+            };
+            (m, e)
+        };
+
+        let entries = self.scan_db_objects().await?;
+        let points = build_restore_points(&entries);
+        let chosen = match target {
+            RestoreTarget::TxId(txid) => {
+                points.into_iter().find(|p| p.txid == txid).ok_or_else(|| {
+                    BuckliteError::not_found(format!("no restore point available for txid {txid}"))
+                })?
+            }
+            RestoreTarget::TimestampMs(ts) => points
+                .into_iter()
+                .filter(|p| p.timestamp_ms <= ts)
+                .max_by_key(|p| p.txid)
+                .ok_or_else(|| {
+                    BuckliteError::not_found(format!(
+                        "no restore point available at or before timestamp {ts}"
+                    ))
+                })?,
+        };
+
+        let chain = build_restore_chain(&entries, chosen.txid).ok_or_else(|| {
+            BuckliteError::not_found(format!(
+                "missing contiguous segment chain to reconstruct txid {}",
+                chosen.txid
+            ))
+        })?;
+
+        let zstd_blocks = matches!(self.format.compression, Compression::Zstd);
+        let mut sources = Vec::with_capacity(chain.len());
+        let mut page_map = HashMap::new();
+        for item in &chain {
+            let trailer_start = item
+                .size
+                .checked_sub(LTX_TRAILER_LEN as u64)
+                .ok_or_else(|| BuckliteError::corrupt_chunk("segment smaller than LTX trailer"))?;
+            let trailer_bytes = self
+                .store
+                .get_range(&item.key, trailer_start..item.size)
+                .await?;
+            let trailer = decode_ltx_trailer(&trailer_bytes)?;
+            let dir = fetch_directory(&self.store, &item.key, trailer.dir_offset, trailer.dir_len)
+                .await?;
+            let src = SegmentSource::new(item.key.clone(), zstd_blocks, dir);
+            apply_source_to_page_map(sources.len(), &src, &mut page_map);
+            sources.push(src);
+        }
+
+        // Reconstruct all live pages 1..=chosen.page_count from the historical chain.
+        let page_size = self.format.db_page_size as usize;
+        let mut block_cache: HashMap<(usize, u32), Vec<u8>> = HashMap::new();
+        let mut restored_pages = BTreeMap::new();
+        for page_num in 1..=chosen.page_count {
+            let Some(loc) = page_map.get(&page_num).copied() else {
+                restored_pages.insert(page_num, vec![0u8; page_size]);
+                continue;
+            };
+            let key = (loc.source_idx, loc.block_idx);
+            let raw_block = if let Some(b) = block_cache.get(&key) {
+                b
+            } else {
+                let src = &sources[loc.source_idx];
+                let entry = src.directory.blocks[loc.block_idx as usize];
+                let range = entry.file_offset..entry.file_offset + entry.comp_len as u64;
+                let comp = self.store.get_range(&src.key, range).await?;
+                let dec = decode_ltx_block(&comp, &entry, src.zstd_blocks)?;
+                block_cache.insert(key, dec);
+                block_cache.get(&key).unwrap()
+            };
+            let start = loc.offset_in_block as usize;
+            let end = start + page_size;
+            if end > raw_block.len() {
+                return Err(BuckliteError::corrupt_chunk(format!(
+                    "restored page {page_num} exceeds block bounds"
+                )));
+            }
+            restored_pages.insert(page_num, raw_block[start..end].to_vec());
+        }
+
+        let new_txid = current_manifest.txid + 1;
+        let new_epoch = current_manifest.epoch + 1;
+        let now_ms = now_unix_ms();
+        let snap_key = snapshot_key("", new_txid);
+        let encoded = encode_ltx(
+            &restored_pages,
+            &LtxEncodeOptions {
+                is_snapshot: true,
+                page_size: self.format.db_page_size,
+                page_count: chosen.page_count,
+                block_pages: self.format.db_block_pages,
+                min_tx: 1,
+                max_tx: new_txid,
+                timestamp_ms: now_ms,
+                compression: self.format.compression,
+            },
+        )?;
+
+        if let Err(e) = self
+            .store
+            .put_if_not_exists(&snap_key, Bytes::from(encoded.bytes))
+            .await
+            && !matches!(e, BuckliteError::AlreadyExists { .. })
+        {
+            return Err(e);
+        }
+
+        let new_manifest = HeadManifest {
+            spec_version: SPEC_VERSION,
+            epoch: new_epoch,
+            txid: new_txid,
+            page_size: self.format.db_page_size,
+            page_count: chosen.page_count,
+            writer_id: self.writer_id.clone(),
+            updated_at: now_ms,
+            snapshot: Some(SnapshotRef {
+                txid: new_txid,
+                key: snap_key.clone(),
+                dir_offset: encoded.trailer.dir_offset,
+                dir_len: encoded.trailer.dir_len,
+            }),
+            segments: Vec::new(),
+        };
+        let manifest_bytes = serde_json::to_vec_pretty(&new_manifest)
+            .map_err(|e| BuckliteError::internal(format!("manifest serialize failed: {e}")))?;
+        let put_meta = self
+            .store
+            .put_if_match(
+                &head_manifest_key(""),
+                Bytes::from(manifest_bytes),
+                &current_etag,
+            )
+            .await?;
+
+        {
+            let mut inner = self.inner.write();
+            let src = SegmentSource::new(snap_key, zstd_blocks, encoded.directory);
+            let mut new_page_map = HashMap::new();
+            apply_source_to_page_map(0, &src, &mut new_page_map);
+            let total_blocks = src.directory.blocks.len() as u32;
+            inner.sources = vec![src];
+            inner.page_map = new_page_map;
+            inner.hydrated_blocks.clear();
+            for b in 0..total_blocks {
+                inner.hydrated_blocks.insert((0, b));
+            }
+            inner.ram_cache.clear();
+            for (pnum, pbytes) in restored_pages {
+                inner.ram_cache.insert(pnum, pbytes, page_size);
+            }
+            inner.db_page_count = chosen.page_count;
+            inner.manifest = Some(new_manifest);
+            inner.manifest_etag = Some(put_meta.etag);
+        }
+
+        Ok(RestoreResult {
+            restored_from_txid: chosen.txid,
+            new_txid,
+            epoch: new_epoch,
+            page_count: chosen.page_count,
+        })
+    }
+
+    async fn scan_db_objects(&self) -> bucklite_core::Result<Vec<ScannedDbObject>> {
+        let mut out = Vec::new();
+        for prefix in ["db/snapshots/", "db/ltx/"] {
+            let objects = self.store.list(prefix).await?;
+            for obj in objects {
+                if obj.size < (LTX_HEADER_LEN + LTX_TRAILER_LEN) as u64 {
+                    continue;
+                }
+                let size = match self.store.head(&obj.key).await {
+                    Ok(meta) => meta.size,
+                    Err(_) => obj.size,
+                };
+                if size < (LTX_HEADER_LEN + LTX_TRAILER_LEN) as u64 {
+                    continue;
+                }
+                let hdr_bytes = match self
+                    .store
+                    .get_range(&obj.key, 0..LTX_HEADER_LEN as u64)
+                    .await
+                {
+                    Ok(b) => b,
+                    Err(_) => continue,
+                };
+                if let Ok(header) = decode_ltx_header(&hdr_bytes) {
+                    out.push(ScannedDbObject {
+                        key: obj.key,
+                        size,
+                        header,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ScannedDbObject {
+    key: String,
+    size: u64,
+    header: LtxHeader,
+}
+
+fn build_restore_chain(
+    entries: &[ScannedDbObject],
+    target_txid: u64,
+) -> Option<Vec<ScannedDbObject>> {
+    // Prefer the latest snapshot with max_tx <= target_txid as the base.
+    let base_snap = entries
+        .iter()
+        .filter(|e| e.header.is_snapshot() && e.header.max_tx <= target_txid)
+        .max_by_key(|e| e.header.max_tx)
+        .cloned();
+
+    let mut chain = Vec::new();
+    let mut covered_tx = match base_snap {
+        Some(snap) => {
+            let max_tx = snap.header.max_tx;
+            chain.push(snap);
+            max_tx
+        }
+        None => 0,
+    };
+
+    if covered_tx == target_txid {
+        return Some(chain);
+    }
+
+    // Greedily advance across contiguous incremental LTX segments until target_txid.
+    let mut segs: Vec<&ScannedDbObject> = entries
+        .iter()
+        .filter(|e| !e.header.is_snapshot() && e.header.max_tx <= target_txid)
+        .collect();
+    segs.sort_by_key(|e| (e.header.min_tx, e.header.max_tx));
+
+    while covered_tx < target_txid {
+        let next_needed = covered_tx + 1;
+        let candidate = segs
+            .iter()
+            .filter(|e| e.header.min_tx <= next_needed && e.header.max_tx > covered_tx)
+            .max_by_key(|e| e.header.max_tx)
+            .copied()?;
+        covered_tx = candidate.header.max_tx;
+        chain.push(candidate.clone());
+    }
+
+    Some(chain)
+}
+
+fn build_restore_points(entries: &[ScannedDbObject]) -> Vec<RestorePoint> {
+    let mut by_tx: BTreeMap<u64, RestorePoint> = BTreeMap::new();
+    for entry in entries {
+        let txid = entry.header.max_tx;
+        if build_restore_chain(entries, txid).is_none() {
+            continue;
+        }
+        let rp = RestorePoint {
+            txid,
+            min_tx: entry.header.min_tx,
+            timestamp_ms: entry.header.timestamp_ms,
+            is_snapshot: entry.header.is_snapshot(),
+            page_count: entry.header.page_count,
+            key: entry.key.clone(),
+        };
+        by_tx
+            .entry(txid)
+            .and_modify(|existing| {
+                // Prefer snapshot entry when both snapshot and segment exist for the same txid.
+                if rp.is_snapshot && !existing.is_snapshot {
+                    *existing = rp.clone();
+                }
+            })
+            .or_insert(rp);
+    }
+    by_tx.into_values().collect()
 }
 
 fn apply_source_to_page_map(

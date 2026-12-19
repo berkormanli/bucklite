@@ -2,7 +2,7 @@ module github.com/bucklite/go-service-example
 
 go 1.26.0
 
-require github.com/bucklite/bucklite-go v0.0.0
+require github.com/berkormanli/bucklite/bindings/go v0.0.0
 
 require (
 	github.com/dustin/go-humanize v1.1.0 // indirect
@@ -17,4 +17,4 @@ require (
 	modernc.org/sqlite v1.64.0 // indirect
 )
 
-replace github.com/bucklite/bucklite-go => ../../bindings/go
+replace github.com/berkormanli/bucklite/bindings/go => ../../bindings/go

@@ -43,12 +43,27 @@ interface NativeVault {
     dbBlockPages: number;
     compression: "zstd" | "none";
     syncMode: "single_writer" | "multi_writer";
+    encryption?: { algorithm: "aes256_gcm_bke1"; keyId?: string | null } | null;
   };
   sync(): Promise<{
     pushedTxCount: number;
     pulledTxCount: number;
     currentTxId: number;
     mergedPeerNodes: string[];
+  }>;
+  listRestorePoints(): Promise<Array<{
+    txid: number;
+    minTx: number;
+    timestampMs: number;
+    isSnapshot: boolean;
+    pageCount: number;
+    key: string;
+  }>>;
+  restore(target: { txid?: number; timestampMs?: number }): Promise<{
+    restoredFromTxid: number;
+    newTxid: number;
+    epoch: number;
+    pageCount: number;
   }>;
   compactAndGc(options?: {
     compactionThreshold?: number;
@@ -132,7 +147,18 @@ async function wrapCall<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 function loadAddon(): NativeAddon {
-  return require("@bucklite/native") as NativeAddon;
+  try {
+    return require("@bucklite/native") as NativeAddon;
+  } catch (err) {
+    const cause = err instanceof Error ? err.message : String(err);
+    throw new BuckliteError(
+      "ERR_INTERNAL",
+      `Failed to load native addon @bucklite/native for ${process.platform}-${process.arch}. ` +
+        `Prebuilt binaries cover darwin-arm64, darwin-x64, linux-x64-gnu, linux-arm64-gnu, ` +
+        `linux-x64-musl, and win32-x64-msvc. Use backend: "wasm" as a portable fallback. ` +
+        `Underlying error: ${cause}`,
+    );
+  }
 }
 
 function toStat(raw: NativeFileStat): FileStat {
@@ -212,6 +238,9 @@ export async function openNativeVault(config: VaultConfig): Promise<Vault> {
       syncMode: config.syncMode,
       vfsConflictPolicy: config.vfsConflictPolicy,
       hydration: config.hydration ?? "background",
+      durability: config.durability,
+      encryptionKey: config.encryptionKey,
+      encryptionKeyId: config.encryptionKeyId,
       localCacheDir: config.localCacheDir,
       maxCacheBytes: config.maxCacheBytes,
       readOnly: config.readOnly,
@@ -243,6 +272,14 @@ export async function openNativeVault(config: VaultConfig): Promise<Vault> {
       db_block_pages: fmt.dbBlockPages,
       compression: fmt.compression,
       sync_mode: fmt.syncMode,
+      ...(fmt.encryption
+        ? {
+            encryption: {
+              algorithm: fmt.encryption.algorithm,
+              ...(fmt.encryption.keyId ? { key_id: fmt.encryption.keyId } : {}),
+            },
+          }
+        : {}),
     },
     fs: {
       async writeFile(path, data, opts) {
@@ -349,6 +386,24 @@ export async function openNativeVault(config: VaultConfig): Promise<Vault> {
     },
     sync() {
       return runExclusive(() => wrapCall(() => native.sync()));
+    },
+    listRestorePoints() {
+      return runExclusive(() => wrapCall(() => native.listRestorePoints()));
+    },
+    restore(target) {
+      return runExclusive(async () => {
+        const res = await wrapCall(() =>
+          native.restore(
+            "txid" in target ? { txid: target.txid } : { timestampMs: target.timestampMs },
+          ),
+        );
+        return {
+          restoredFromTxId: res.restoredFromTxid,
+          newTxId: res.newTxid,
+          epoch: res.epoch,
+          pageCount: res.pageCount,
+        };
+      });
     },
     async compactAndGC(opts) {
       const r = await runExclusive(() => wrapCall(() => native.compactAndGc(opts)));

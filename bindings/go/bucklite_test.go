@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	bucklite "github.com/bucklite/bucklite-go"
+	bucklite "github.com/berkormanli/bucklite/bindings/go"
 )
 
 func TestVFSCrudRangeAndStreams(t *testing.T) {
@@ -563,4 +563,77 @@ func TestAutoSyncGracePeriodAndVFSEdgeCases(t *testing.T) {
 	if err != nil || resSweep.DeletedChunks < 1 {
 		t.Fatalf("expected >=1 deleted after grace, got %+v err=%v", resSweep, err)
 	}
+}
+
+func TestLocalDirEncryptionDurabilityAndPITR(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	uri := "file://" + dir
+	keyHex := "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+
+	w, err := bucklite.OpenVault(ctx, bucklite.Config{
+		Bucket:          uri,
+		Durability:      bucklite.DurabilitySyncOnCommit,
+		EncryptionKey:   keyHex,
+		EncryptionKeyID: "go-key-1",
+		NodeID:          "go-hardening-w",
+	})
+	if err != nil {
+		t.Fatalf("open encrypted local vault failed: %v", err)
+	}
+	fmtMeta, err := w.Format()
+	if err != nil || fmtMeta.Encryption == nil || fmtMeta.Encryption.KeyID != "go-key-1" {
+		t.Fatalf("unexpected format encryption meta: %+v err=%v", fmtMeta, err)
+	}
+
+	if err := w.DB.ExecuteBatch(ctx, "CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT);"); err != nil {
+		t.Fatalf("ddl failed: %v", err)
+	}
+	if _, err := w.DB.Execute(ctx, "INSERT INTO docs (id, body) VALUES (1, 'v1')"); err != nil {
+		t.Fatalf("insert 1 failed: %v", err)
+	}
+	s1, err := w.Sync(ctx)
+	if err != nil {
+		t.Fatalf("sync 1 failed: %v", err)
+	}
+	if _, err := w.DB.Execute(ctx, "INSERT INTO docs (id, body) VALUES (2, 'v2')"); err != nil {
+		t.Fatalf("insert 2 failed: %v", err)
+	}
+
+	// Reader without key must fail.
+	if _, err := bucklite.OpenVault(ctx, bucklite.Config{Bucket: uri, ReadOnly: true}); err == nil {
+		t.Fatal("expected error opening encrypted vault without key")
+	}
+
+	// Reader with key immediately sees both rows thanks to DurabilitySyncOnCommit.
+	r, err := bucklite.OpenVault(ctx, bucklite.Config{
+		Bucket:        uri,
+		EncryptionKey: keyHex,
+		ReadOnly:      true,
+		Hydration:     bucklite.OnDemand,
+	})
+	if err != nil {
+		t.Fatalf("open encrypted reader failed: %v", err)
+	}
+	rows, err := r.DB.Query(ctx, "SELECT id FROM docs ORDER BY id")
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("expected 2 durable rows, got %+v err=%v", rows, err)
+	}
+	_ = r.Close()
+
+	// Restore back to s1.CurrentTxID.
+	pts, err := w.ListRestorePoints(ctx)
+	if err != nil || len(pts) < 2 {
+		t.Fatalf("expected >=2 restore points, got %+v err=%v", pts, err)
+	}
+	tx1 := s1.CurrentTxID
+	res, err := w.Restore(ctx, bucklite.RestoreTarget{TxID: &tx1})
+	if err != nil || res.RestoredFromTxID != tx1 {
+		t.Fatalf("restore failed: %+v err=%v", res, err)
+	}
+	rowsAfter, err := w.DB.Query(ctx, "SELECT id, body FROM docs")
+	if err != nil || len(rowsAfter) != 1 || rowsAfter[0]["body"] != "v1" {
+		t.Fatalf("unexpected rows after restore: %+v err=%v", rowsAfter, err)
+	}
+	_ = w.Close()
 }

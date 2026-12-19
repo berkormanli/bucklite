@@ -8,11 +8,14 @@ All Bucklite SDKs (**TypeScript**, **Rust**, **Python**, **Go**) implement the s
 
 | Option | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `bucket` | `string \| R2Bucket` | *(required)* | S3 URI (`s3://bucket/prefix`), R2 endpoint config, or Cloudflare `R2Bucket` binding. |
+| `bucket` | `string \| R2Bucket` | *(required)* | S3 URI (`s3://bucket/prefix`), local directory URI (`file:///path`), or Cloudflare `R2Bucket` binding. |
 | `endpoint` | `string?` | `undefined` | Custom S3-compatible endpoint (e.g., `https://<account>.r2.cloudflarestorage.com` or `http://localhost:9000`). |
 | `region` | `string?` | `"auto"` | AWS region (`"auto"` for Cloudflare R2). |
 | `credentials` | `{ accessKeyId, secretAccessKey, sessionToken? }?` | Env vars | Optional explicit credentials; falls back to standard AWS/R2 env vars. |
-| `syncMode` | `"single_writer" \| "multi_writer"` | `"single_writer"` | Replication protocol. Must match `format.json` if bucket is already initialized. |
+| `syncMode` | `"single_writer" \| "multi_writer"` | `"single_writer"` | Replication protocol (`"multi_writer"` is **experimental**). Must match `format.json` if bucket is already initialized. |
+| `durability` | `"manual" \| "sync_on_commit"` | `"manual"` | `"manual"` keeps commits local until `sync()`; `"sync_on_commit"` flushes after every autocommit write/transaction commit. |
+| `encryptionKey` | `string?` | `undefined` | 32-byte key (64-char hex or 44-char base64) enabling client-side `BKE1` `AES-256-GCM` encryption at rest. |
+| `encryptionKeyId` | `string?` | `undefined` | Optional non-secret key identifier stored in plaintext `format.json`. |
 | `hydration` | `"eager" \| "background" \| "on_demand"` | `"background"` (`"on_demand"` on Workers) | Controls how SQLite pages are fetched from S3/R2. |
 | `localCacheDir` | `string?` | OS temp / none on Workers | Local directory for persistent LRU chunk & page cache. |
 | `maxCacheBytes` | `number` | `536870912` (512 MiB) / `33554432` (32 MiB on Workers) | Upper bound on local cache size. |
@@ -37,6 +40,12 @@ interface SyncResult {
   mergedPeerNodes?: string[];  // Mode B
 }
 ```
+
+### `vault.listRestorePoints() -> RestorePoint[]`
+*(Mode A only)* Scans `.snap` and `.ltx` objects in storage and returns all reconstructable point-in-time targets ordered by `txid`.
+
+### `vault.restore(target: { txid } | { timestampMs }) -> RestoreResult`
+*(Mode A only)* Reconstructs the historical database state (including VFS metadata), writes a new forward snapshot at `head.txid + 1`, CAS-updates `manifests/head.json`, and reopens the local SQLite handle.
 
 ### `vault.compactAndGC(options?) -> GCResult`
 Compacts LTX/change segments into a fresh snapshot and sweeps unreferenced file chunks older than `gracePeriodMs` (default `86_400_000` / 24h).
@@ -88,7 +97,7 @@ interface FileStat {
 | `query` | `<T>(sql, params?) -> T[]` | Executes a `SELECT` and returns typed rows. |
 | `queryOne` | `<T>(sql, params?) -> T \| null` | Returns first matching row or `null`. |
 | `transaction` | `(fn: (tx) => Promise<T>) -> Promise<T>` | Runs an atomic SQLite transaction (rolls back on throw). |
-| `enableMultiWriterTable` | `(tableName) -> void` | *(Mode B)* Installs HLC change-tracking triggers on a user table. |
+| `enableMultiWriterTable` | `(tableName) -> void` | **Experimental** *(Mode B)* Installs HLC change-tracking triggers on a user table. |
 
 ---
 
@@ -133,11 +142,13 @@ vault.sync()
 ```
 
 ### Go
+Module: `go get github.com/berkormanli/bucklite/bindings/go`
 ```go
 vault, err := bucklite.OpenVault(ctx, bucklite.Config{
-    Bucket:    "s3://my-bucket/app",
-    SyncMode:  bucklite.SingleWriter,
-    Hydration: bucklite.Background,
+    Bucket:     "s3://my-bucket/app", // or "file:///var/lib/bucklite"
+    SyncMode:   bucklite.SingleWriter,
+    Durability: bucklite.DurabilitySyncOnCommit,
+    Hydration:  bucklite.Background,
 })
 defer vault.Close()
 

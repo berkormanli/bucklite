@@ -191,7 +191,7 @@ const ARCH_FLOWS = {
     active: ["sdk", "local", "s3"],
     steps: [
       { n: "01", text: 'Slice bytes into 2 MiB blocks, hash each with <span class="bp-log-key">BLAKE3</span>.' },
-      { n: "02", text: 'Compress (zstd) → wrap <span class="bp-log-key">BKC1</span> → PUT <span class="bp-log-key">chunks/fs/&lt;h[0..2]&gt;/&lt;h&gt;.chk</span>.' },
+      { n: "02", text: 'Compress (zstd) → wrap <span class="bp-log-key">BKC1</span> (optional <span class="bp-log-key">BKE1</span> AES-256-GCM) → PUT <span class="bp-log-key">chunks/fs/&lt;h[0..2]&gt;/&lt;h&gt;.chk</span>.' },
       { n: "03", text: 'Commit metadata row atomically in SQLite (<span class="bp-log-key">_vfs_nodes</span>, <span class="bp-log-key">_vfs_chunks</span>).' },
     ],
   },
@@ -199,15 +199,15 @@ const ARCH_FLOWS = {
     active: ["local", "s3"],
     steps: [
       { n: "01", text: 'Resolve path in local SQLite (<span class="bp-log-key">_vfs_nodes</span>); instant <span class="bp-log-key">stat()</span> / <span class="bp-log-key">readdir()</span>.' },
-      { n: "02", text: 'Cache miss on 4 KiB page → HTTP <span class="bp-log-key">Range</span> GET fetches 16-page block prefetch.' },
+      { n: "02", text: 'Cache miss on 4 KiB page → HTTP <span class="bp-log-key">Range</span> GET fetches 16-page block (O(1) <span class="bp-log-key">BKE1</span> frame decrypt).' },
       { n: "03", text: 'Verify <span class="bp-log-key">CRC-32C + BLAKE3</span>, decompress, store in local LRU, return slice.' },
     ],
   },
   sync: {
     active: ["sdk", "local", "s3"],
     steps: [
-      { n: "01", text: '<strong>Mode A:</strong> Upload immutable <span class="bp-log-key">.ltx</span> segment → CAS PUT <span class="bp-log-key">manifests/head.json</span> (<span class="bp-log-key">If-Match</span>).' },
-      { n: "02", text: '<strong>Mode B:</strong> Emit <span class="bp-log-key">.chg</span> HLC batch → update <span class="bp-log-key">manifests/nodes/&lt;id&gt;.json</span>.' },
+      { n: "01", text: '<strong>Mode A (Beta):</strong> Upload immutable <span class="bp-log-key">.ltx</span> segment → CAS PUT <span class="bp-log-key">manifests/head.json</span> (<span class="bp-log-key">If-Match</span>).' },
+      { n: "02", text: '<strong>Mode B (Experimental):</strong> Emit <span class="bp-log-key">.chg</span> HLC batch → update <span class="bp-log-key">manifests/nodes/&lt;id&gt;.json</span>.' },
       { n: "03", text: 'Pull unseen peer segments & merge cell-level LWW updates inside one SQLite tx.' },
     ],
   },

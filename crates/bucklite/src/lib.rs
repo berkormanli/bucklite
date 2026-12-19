@@ -1,21 +1,23 @@
 //! Bucklite: S3/R2-backed App-Level VFS and chunked SQLite sync engine.
 
+#![forbid(unsafe_code)]
+
 pub use bucklite_core::{
     BucketFormat, BuckliteError, Compression, DEFAULT_DB_BLOCK_PAGES, DEFAULT_DB_PAGE_SIZE,
-    DEFAULT_FS_CHUNK_SIZE, ErrorCode, HydrationMode, ROOT_NODE_ID, Result, SPEC_VERSION, SyncMode,
-    VfsConflictPolicy,
+    DEFAULT_FS_CHUNK_SIZE, DurabilityMode, EncryptionAlgorithm, EncryptionConfig, EncryptionKey,
+    ErrorCode, HydrationMode, ROOT_NODE_ID, Result, SPEC_VERSION, SyncMode, VfsConflictPolicy,
 };
 pub use bucklite_fs::{
     ChunkGcOptions, ChunkGcResult, FileKind, FileStat, Vfs, VfsReadStream, VfsWriteStream,
     WriteOptions,
 };
 pub use bucklite_sqlite::{
-    CompactOptions, CompactResult, ExecuteResult, HydrationStatus, SqlRow, SqlValue, SqliteDb,
-    SyncResult,
+    CompactOptions, CompactResult, ExecuteResult, HydrationStatus, RestorePoint, RestoreResult,
+    RestoreTarget, SqlRow, SqlValue, SqliteDb, SyncResult,
 };
 pub use bucklite_storage::{
-    DiskCacheStore, MemoryStore, MetricsSnapshot, MetricsStore, ObjectStore, PrefixedStore,
-    S3Config, S3Credentials, S3Store,
+    DiskCacheStore, EncryptedStore, LocalDirStore, MemoryStore, MetricsSnapshot, MetricsStore,
+    ObjectStore, PrefixedStore, S3Config, S3Credentials, S3Store, parse_file_uri,
 };
 
 use bucklite_core::keys::format_key;
@@ -34,6 +36,7 @@ pub const DEFAULT_MAX_CACHE_BYTES: usize = 512 * 1024 * 1024;
 
 enum BucketTarget {
     S3Uri(String),
+    LocalDir(PathBuf),
     Store {
         store: Arc<dyn ObjectStore>,
         prefix: String,
@@ -48,6 +51,9 @@ pub struct VaultConfig {
     credentials: Option<S3Credentials>,
     sync_mode: SyncMode,
     hydration: HydrationMode,
+    durability: DurabilityMode,
+    encryption_key: Option<EncryptionKey>,
+    encryption_key_id: Option<String>,
     local_cache_dir: Option<PathBuf>,
     max_cache_bytes: usize,
     read_only: bool,
@@ -65,6 +71,26 @@ impl VaultConfig {
     /// Creates a configuration targeting an `s3://bucket[/prefix]` URI.
     pub fn s3(uri: impl Into<String>) -> Self {
         Self::new(BucketTarget::S3Uri(uri.into()))
+    }
+
+    /// Creates a configuration targeting a plain local directory for self-hosting without S3.
+    pub fn local_dir(path: impl Into<PathBuf>) -> Self {
+        Self::new(BucketTarget::LocalDir(path.into()))
+    }
+
+    /// Creates a configuration from an `s3://bucket[/prefix]` or `file:///path` URI.
+    pub fn from_uri(uri: impl Into<String>) -> Result<Self> {
+        let uri = uri.into();
+        if uri.starts_with("file://") {
+            let path = parse_file_uri(&uri)?;
+            Ok(Self::local_dir(path))
+        } else if uri.starts_with("s3://") {
+            Ok(Self::s3(uri))
+        } else {
+            Err(BuckliteError::invalid_input(format!(
+                "unsupported vault URI scheme (expected s3:// or file://): {uri}"
+            )))
+        }
     }
 
     /// Creates a configuration backed by a custom [`ObjectStore`] (e.g., `MemoryStore`).
@@ -92,6 +118,9 @@ impl VaultConfig {
             credentials: None,
             sync_mode: def.sync_mode,
             hydration: HydrationMode::Background,
+            durability: DurabilityMode::default(),
+            encryption_key: None,
+            encryption_key_id: None,
             local_cache_dir: None,
             max_cache_bytes: DEFAULT_MAX_CACHE_BYTES,
             read_only: false,
@@ -128,6 +157,24 @@ impl VaultConfig {
 
     pub fn hydration(mut self, hydration: HydrationMode) -> Self {
         self.hydration = hydration;
+        self
+    }
+
+    /// Sets write durability mode (`manual` by default, or `sync_on_commit`).
+    pub fn durability(mut self, durability: DurabilityMode) -> Self {
+        self.durability = durability;
+        self
+    }
+
+    /// Enables client-side `BKE1` AES-256-GCM encryption at rest using the given 32-byte key.
+    pub fn encryption_key(mut self, key: EncryptionKey) -> Self {
+        self.encryption_key = Some(key);
+        self
+    }
+
+    /// Optional non-secret key identifier recorded in plaintext `format.json`.
+    pub fn encryption_key_id(mut self, id: impl Into<String>) -> Self {
+        self.encryption_key_id = Some(id.into());
         self
     }
 
@@ -252,6 +299,22 @@ impl Vault {
         &self.format
     }
 
+    pub fn durability(&self) -> DurabilityMode {
+        self.db.durability()
+    }
+
+    /// Lists all reconstructable Mode A point-in-time restore points in the bucket.
+    pub async fn list_restore_points(&self) -> Result<Vec<RestorePoint>> {
+        self.db.list_restore_points().await
+    }
+
+    /// Restores the Mode A database (and its VFS metadata tables) to a historical
+    /// `txid` or timestamp (ms) by writing a new forward snapshot and CAS-updating
+    /// `manifests/head.json`.
+    pub async fn restore(&self, target: RestoreTarget) -> Result<RestoreResult> {
+        self.db.restore(target).await
+    }
+
     pub fn hydration_status(&self) -> HydrationStatus {
         self.db.hydration_status()
     }
@@ -316,7 +379,11 @@ impl Vault {
 
 /// Opens (or initializes if empty) a Bucklite vault.
 pub async fn open_vault(config: VaultConfig) -> Result<Vault> {
-    let store: Arc<dyn ObjectStore> = match config.target {
+    let raw_store: Arc<dyn ObjectStore> = match config.target {
+        BucketTarget::S3Uri(uri) if uri.starts_with("file://") => {
+            let path = parse_file_uri(&uri)?;
+            Arc::new(LocalDirStore::open(path)?)
+        }
         BucketTarget::S3Uri(uri) => {
             let mut s3_cfg = S3Config::from_uri(&uri)?;
             if let Some(ep) = config.endpoint {
@@ -333,6 +400,7 @@ pub async fn open_vault(config: VaultConfig) -> Result<Vault> {
                 Arc::new(PrefixedStore::new(raw, &s3_cfg.prefix))
             }
         }
+        BucketTarget::LocalDir(path) => Arc::new(LocalDirStore::open(path)?),
         BucketTarget::Store { store, prefix } => {
             if prefix.is_empty() {
                 store
@@ -342,6 +410,11 @@ pub async fn open_vault(config: VaultConfig) -> Result<Vault> {
         }
     };
 
+    let encryption = config.encryption_key.as_ref().map(|_| EncryptionConfig {
+        algorithm: EncryptionAlgorithm::Aes256GcmBke1,
+        key_id: config.encryption_key_id.clone(),
+    });
+
     let desired_format = BucketFormat {
         spec_version: SPEC_VERSION,
         hash_algo: bucklite_core::HASH_ALGO_BLAKE3.to_string(),
@@ -350,13 +423,47 @@ pub async fn open_vault(config: VaultConfig) -> Result<Vault> {
         db_block_pages: config.db_block_pages,
         compression: config.compression,
         sync_mode: config.sync_mode,
+        encryption,
     };
     desired_format.validate()?;
 
-    let format = ensure_or_validate_format(&store, &desired_format, config.read_only).await?;
+    // Read/write plaintext format.json on the raw store BEFORE wrapping with EncryptedStore
+    // so clients can detect encryption settings and fail clearly on missing/mismatched keys.
+    let format = ensure_or_validate_format(&raw_store, &desired_format, config.read_only).await?;
+
+    let store: Arc<dyn ObjectStore> = match (&format.encryption, &config.encryption_key) {
+        (Some(enc), Some(key)) => {
+            if enc.algorithm != EncryptionAlgorithm::Aes256GcmBke1 {
+                return Err(BuckliteError::unsupported_version(format!(
+                    "unsupported encryption algorithm {:?}",
+                    enc.algorithm
+                )));
+            }
+            Arc::new(EncryptedStore::new(raw_store, key.clone()))
+        }
+        (Some(_), None) => {
+            return Err(BuckliteError::invalid_input(
+                "bucket is encrypted (AES-256-GCM BKE1); an encryption key is required",
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(BuckliteError::invalid_input(
+                "bucket is not encrypted; omit encryption_key when opening it",
+            ));
+        }
+        (None, None) => raw_store,
+    };
 
     let disk_cache = match config.local_cache_dir {
-        Some(dir) => Some(Arc::new(DiskCacheStore::open(dir, config.max_cache_bytes)?)),
+        Some(dir) => {
+            let cache = match &config.encryption_key {
+                Some(key) => {
+                    DiskCacheStore::open_encrypted(dir, config.max_cache_bytes, key.clone())?
+                }
+                None => DiskCacheStore::open(dir, config.max_cache_bytes)?,
+            };
+            Some(Arc::new(cache))
+        }
         None => None,
     };
 
@@ -367,6 +474,7 @@ pub async fn open_vault(config: VaultConfig) -> Result<Vault> {
             SqliteDbConfig {
                 format: format.clone(),
                 hydration: config.hydration,
+                durability: config.durability,
                 max_cache_bytes: config.max_cache_bytes / 2,
                 read_only: config.read_only,
                 writer_id,

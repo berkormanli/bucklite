@@ -3,6 +3,8 @@ use std::io::Read;
 
 /// Default Zstandard compression level specified by `docs/wire-format-v1.md`.
 pub const DEFAULT_ZSTD_LEVEL: i32 = 3;
+/// Upper bound on decompressed bytes to guard against zip-bomb / fuzzing OOMs (64 MiB).
+pub const MAX_DECOMPRESS_BYTES: usize = 64 * 1024 * 1024;
 
 /// Compresses `data` into a Zstandard frame.
 ///
@@ -51,6 +53,11 @@ pub fn decompress_zstd(data: &[u8], expected_raw_len: Option<usize>) -> Result<V
 fn read_bounded<R: Read>(mut reader: R, expected_raw_len: Option<usize>) -> Result<Vec<u8>> {
     match expected_raw_len {
         Some(expected) => {
+            if expected > MAX_DECOMPRESS_BYTES {
+                return Err(BuckliteError::corrupt_chunk(format!(
+                    "expected raw length {expected} exceeds MAX_DECOMPRESS_BYTES ({MAX_DECOMPRESS_BYTES})"
+                )));
+            }
             let cap = expected
                 .checked_add(1)
                 .ok_or_else(|| BuckliteError::corrupt_chunk("expected raw length overflow"))?;
@@ -69,10 +76,18 @@ fn read_bounded<R: Read>(mut reader: R, expected_raw_len: Option<usize>) -> Resu
             Ok(out)
         }
         None => {
+            let cap = (MAX_DECOMPRESS_BYTES as u64) + 1;
             let mut out = Vec::new();
             reader
+                .by_ref()
+                .take(cap)
                 .read_to_end(&mut out)
                 .map_err(|e| BuckliteError::corrupt_chunk(format!("zstd decode failed: {e}")))?;
+            if out.len() > MAX_DECOMPRESS_BYTES {
+                return Err(BuckliteError::corrupt_chunk(format!(
+                    "decompressed size exceeds MAX_DECOMPRESS_BYTES ({MAX_DECOMPRESS_BYTES})"
+                )));
+            }
             Ok(out)
         }
     }

@@ -15,6 +15,8 @@ from .types import (
     FileStat,
     GcResult,
     HydrationStatus,
+    RestorePoint,
+    RestoreResult,
     SyncResult,
 )
 
@@ -184,6 +186,7 @@ class VaultDB:
             self._native.db_execute("COMMIT")
 
     def enable_multi_writer_table(self, table_name: str) -> None:
+        """Experimental: enable Mode B CRDT/HLC tracking for ``table_name``."""
         self._native.db_enable_multi_writer_table(table_name)
 
     def connect(self) -> BuckliteConnection:
@@ -211,6 +214,18 @@ class Vault:
 
     def sync(self) -> SyncResult:
         return SyncResult.from_dict(self._native.sync())
+
+    def list_restore_points(self) -> list[RestorePoint]:
+        """Lists all reconstructable Mode A point-in-time restore points."""
+        return [RestorePoint.from_dict(p) for p in self._native.list_restore_points()]
+
+    def restore(
+        self, *, txid: int | None = None, timestamp_ms: int | None = None
+    ) -> RestoreResult:
+        """Restores a Mode A vault to a historical ``txid`` or ``timestamp_ms``."""
+        return RestoreResult.from_dict(
+            self._native.restore(txid=txid, timestamp_ms=timestamp_ms)
+        )
 
     def compact_and_gc(
         self,
@@ -248,6 +263,9 @@ def open_vault(
     credentials: dict[str, str] | None = None,
     sync_mode: str | None = None,
     hydration: str | None = None,
+    durability: str | None = None,
+    encryption_key: str | None = None,
+    encryption_key_id: str | None = None,
     local_cache_dir: str | None = None,
     max_cache_bytes: int | None = None,
     read_only: bool = False,
@@ -274,6 +292,9 @@ def open_vault(
         session_token=tok,
         sync_mode=sync_mode,
         hydration=hydration,
+        durability=durability,
+        encryption_key=encryption_key,
+        encryption_key_id=encryption_key_id,
         local_cache_dir=local_cache_dir,
         max_cache_bytes=max_cache_bytes,
         read_only=read_only,

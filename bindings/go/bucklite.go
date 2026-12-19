@@ -248,6 +248,56 @@ func (v *Vault) Sync(ctx context.Context) (*SyncResult, error) {
 	return &out, nil
 }
 
+// ListRestorePoints lists all reconstructable Mode A point-in-time restore points.
+func (v *Vault) ListRestorePoints(ctx context.Context) ([]RestorePoint, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var out []RestorePoint
+	err := v.withHandle(func(h *C.BuckliteVaultHandle) error {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		p := C.bucklite_vault_list_restore_points_json(h)
+		if p == nil {
+			return readLastErrorLocked()
+		}
+		return json.Unmarshal([]byte(takeCString(p)), &out)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Restore restores a Mode A vault to a historical TxID or TimestampMs target
+// by publishing a forward snapshot and CAS-updating manifests/head.json.
+func (v *Vault) Restore(ctx context.Context, target RestoreTarget) (*RestoreResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(target)
+	if err != nil {
+		return nil, &Error{Code: ErrInvalidInput, Message: err.Error()}
+	}
+	cTarget := C.CString(string(raw))
+	defer C.free(unsafe.Pointer(cTarget))
+
+	var out RestoreResult
+	err = v.withHandle(func(h *C.BuckliteVaultHandle) error {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		p := C.bucklite_vault_restore_json(h, cTarget)
+		if p == nil {
+			return readLastErrorLocked()
+		}
+		return json.Unmarshal([]byte(takeCString(p)), &out)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // CompactAndGC runs compaction and mark-and-sweep chunk garbage collection.
 func (v *Vault) CompactAndGC(ctx context.Context, opts *GcOptions) (*GcResult, error) {
 	if err := ctx.Err(); err != nil {
@@ -873,6 +923,7 @@ func (d *VaultDB) Transaction(ctx context.Context, fn func(tx *VaultDB) error) e
 	return err
 }
 
+// EnableMultiWriterTable enables experimental Mode B CRDT/HLC tracking for tableName.
 func (d *VaultDB) EnableMultiWriterTable(ctx context.Context, tableName string) error {
 	if err := ctx.Err(); err != nil {
 		return err

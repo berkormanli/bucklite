@@ -5,8 +5,9 @@ import type { BucketFormatDto, CodecBindings } from "./codec.js";
 import { BuckliteError } from "./errors.js";
 import { ByteLruCache } from "./lru.js";
 import { ModeBController } from "./mode_b.js";
-import { BuckliteWaSqliteVfs } from "./pager.js";
+import { BuckliteWaSqliteVfs, type RestorePoint, type RestoreResult, type RestoreTarget } from "./pager.js";
 import {
+  EncryptedObjectStore,
   isR2BucketLike,
   PrefixedObjectStore,
   R2ObjectStore,
@@ -59,6 +60,9 @@ export interface WasmVaultConfig {
   syncMode?: "single_writer" | "multi_writer";
   vfsConflictPolicy?: "lww" | "conflict_copy";
   hydration?: "eager" | "background" | "on_demand";
+  durability?: "manual" | "sync_on_commit";
+  encryptionKey?: string;
+  encryptionKeyId?: string;
   maxCacheBytes?: number;
   readOnly?: boolean;
   nodeId?: string;
@@ -148,9 +152,13 @@ export interface WasmVault {
     enableMultiWriterTable(tableName: string): Promise<void>;
   };
   sync(): Promise<SyncResult>;
+  listRestorePoints(): Promise<RestorePoint[]>;
+  restore(target: RestoreTarget): Promise<RestoreResult>;
   compactAndGC(opts?: GcOptions): Promise<GcResult>;
   close(): Promise<void>;
 }
+
+export type { RestorePoint, RestoreResult, RestoreTarget };
 
 function uuidV7(): string {
   const bytes = new Uint8Array(16);
@@ -271,12 +279,13 @@ export async function openWasmVault(
   const rawStore: WasmObjectStore = isR2BucketLike(config.bucket)
     ? new R2ObjectStore(config.bucket)
     : config.bucket;
-  const store =
+  const rawPrefixedStore =
     config.prefix && config.prefix.length > 0
       ? new PrefixedObjectStore(rawStore, config.prefix)
       : rawStore;
 
   const readOnly = config.readOnly ?? false;
+  const durability = config.durability ?? "manual";
   const maxCacheBytes = config.maxCacheBytes ?? DEFAULT_WORKERS_CACHE_BYTES;
   const compactionThreshold = config.compactionThreshold ?? 32;
 
@@ -288,11 +297,36 @@ export async function openWasmVault(
     db_block_pages: config.dbBlockPages ?? 16,
     compression: config.compression ?? "zstd",
     sync_mode: config.syncMode ?? "single_writer",
+    ...(config.encryptionKey
+      ? {
+          encryption: {
+            algorithm: "aes256_gcm_bke1" as const,
+            ...(config.encryptionKeyId ? { key_id: config.encryptionKeyId } : {}),
+          },
+        }
+      : {}),
   };
   codec.validateBucketFormat(JSON.stringify(desiredFormat));
 
-  const format = await ensureOrValidateFormat(store, codec, desiredFormat, readOnly);
+  // Always read/write plaintext format.json on rawPrefixedStore BEFORE wrapping with EncryptedObjectStore.
+  const format = await ensureOrValidateFormat(rawPrefixedStore, codec, desiredFormat, readOnly);
   const isMultiWriter = format.sync_mode === "multi_writer";
+
+  let store: WasmObjectStore = rawPrefixedStore;
+  if (format.encryption) {
+    if (!config.encryptionKey) {
+      throw new BuckliteError(
+        "ERR_INVALID_INPUT",
+        "bucket is encrypted (AES-256-GCM BKE1); encryptionKey is required",
+      );
+    }
+    store = new EncryptedObjectStore(rawPrefixedStore, codec, config.encryptionKey);
+  } else if (config.encryptionKey) {
+    throw new BuckliteError(
+      "ERR_INVALID_INPUT",
+      "bucket is not encrypted; omit encryptionKey when opening it",
+    );
+  }
 
   const factoryOpts = modules.waSqliteWasm
     ? {
@@ -671,6 +705,7 @@ export async function openWasmVault(
         }
 
         await sqlite3.exec(dbHandle, "COMMIT;");
+        await maybeSyncOnCommit();
         return {
           id: nodeId,
           path: norm,
@@ -716,6 +751,21 @@ export async function openWasmVault(
   async function reopenDb(): Promise<void> {
     await sqlite3.close(dbHandle);
     dbHandle = await sqlite3.open_v2(mainDbPath, openFlags, vfsName);
+  }
+
+  let txDepth = 0;
+
+  async function maybeSyncOnCommit(): Promise<void> {
+    if (durability !== "sync_on_commit" || readOnly || txDepth > 0) return;
+    if (sqlite3.get_autocommit(dbHandle) === 0) return;
+    if (isMultiWriter && modeB) {
+      await modeB.sync();
+    } else if (vfs.hasDirtyPages) {
+      const res = await vfs.sync();
+      if (res.pulledTxCount > 0) {
+        await reopenDb();
+      }
+    }
   }
 
   const vault: WasmVault = {
@@ -874,6 +924,7 @@ export async function openWasmVault(
               result = { id, path: norm, name, kind: "dir", size: 0, createdAt: nowMs, updatedAt: nowMs };
             }
             await sqlite3.exec(dbHandle, "COMMIT;");
+            await maybeSyncOnCommit();
             return result;
           } catch (e) {
             await sqlite3.exec(dbHandle, "ROLLBACK;");
@@ -921,6 +972,7 @@ export async function openWasmVault(
               src.id,
             ]);
             await sqlite3.exec(dbHandle, "COMMIT;");
+            await maybeSyncOnCommit();
           } catch (e) {
             await sqlite3.exec(dbHandle, "ROLLBACK;");
             throw e;
@@ -937,6 +989,7 @@ export async function openWasmVault(
           if (!node) throw new BuckliteError("ERR_NOT_FOUND", `file not found: ${norm}`);
           if (node.kind !== "file") throw new BuckliteError("ERR_INVALID_INPUT", `cannot unlink directory: ${norm}`);
           await rawExecute("UPDATE _vfs_nodes SET deleted_at = ?, updated_at = ? WHERE id = ?", [nowMs, nowMs, node.id]);
+          await maybeSyncOnCommit();
         });
       },
 
@@ -969,6 +1022,7 @@ export async function openWasmVault(
               [node.id, nowMs, nowMs],
             );
           }
+          await maybeSyncOnCommit();
         });
       },
     },
@@ -978,10 +1032,17 @@ export async function openWasmVault(
         if (readOnly) {
           return Promise.reject(new BuckliteError("ERR_READ_ONLY", "cannot execute write SQL on read-only vault"));
         }
-        return runExclusive(() => rawExecute(sql, params));
+        return runExclusive(async () => {
+          const res = await rawExecute(sql, params);
+          await maybeSyncOnCommit();
+          return res;
+        });
       },
       executeBatch(sql) {
-        return runExclusive(() => rawExecuteBatch(sql));
+        return runExclusive(async () => {
+          await rawExecuteBatch(sql);
+          await maybeSyncOnCommit();
+        });
       },
       query<T = Record<string, unknown>>(sql: string, params?: SqlParam[]) {
         return runExclusive(() => rawQuery<T>(sql, params));
@@ -1010,6 +1071,7 @@ export async function openWasmVault(
           return Promise.reject(new BuckliteError("ERR_READ_ONLY", "cannot run write transaction on read-only vault"));
         }
         return runExclusive(async () => {
+          txDepth += 1;
           await sqlite3.exec(dbHandle, "BEGIN IMMEDIATE;");
           const tx: WasmVaultTx = {
             execute: (sql, params) => rawExecute(sql, params),
@@ -1019,9 +1081,15 @@ export async function openWasmVault(
           try {
             const res = await fn(tx);
             await sqlite3.exec(dbHandle, "COMMIT;");
+            txDepth -= 1;
+            await maybeSyncOnCommit();
             return res;
           } catch (e) {
-            await sqlite3.exec(dbHandle, "ROLLBACK;");
+            try {
+              await sqlite3.exec(dbHandle, "ROLLBACK;");
+            } finally {
+              txDepth -= 1;
+            }
             throw e;
           }
         });
@@ -1037,6 +1105,32 @@ export async function openWasmVault(
         if (res.pulledTxCount > 0) {
           await reopenDb();
         }
+        return res;
+      });
+    },
+
+    listRestorePoints() {
+      return runExclusive(async () => {
+        if (isMultiWriter) {
+          throw new BuckliteError(
+            "ERR_INVALID_INPUT",
+            "listRestorePoints is supported only in single_writer mode",
+          );
+        }
+        return vfs.listRestorePoints();
+      });
+    },
+
+    restore(target) {
+      return runExclusive(async () => {
+        if (isMultiWriter) {
+          throw new BuckliteError(
+            "ERR_INVALID_INPUT",
+            "restore is supported only in single_writer mode",
+          );
+        }
+        const res = await vfs.restore(target);
+        await reopenDb();
         return res;
       });
     },

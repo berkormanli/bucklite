@@ -191,3 +191,32 @@ pub struct HydrationStatus {
     pub hydrated_blocks: usize,
     pub is_complete: bool,
 }
+
+/// Target for point-in-time restore in Mode A (`single_writer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreTarget {
+    /// Restore to an exact historical `txid`.
+    TxId(u64),
+    /// Restore to the latest available transaction with `timestamp_ms <= target_ms`.
+    TimestampMs(u64),
+}
+
+/// A reconstructable historical transaction discovered from `.snap` and `.ltx` objects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestorePoint {
+    pub txid: u64,
+    pub min_tx: u64,
+    pub timestamp_ms: u64,
+    pub is_snapshot: bool,
+    pub page_count: u32,
+    pub key: String,
+}
+
+/// Result of a point-in-time restore operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestoreResult {
+    pub restored_from_txid: u64,
+    pub new_txid: u64,
+    pub epoch: u32,
+    pub page_count: u32,
+}

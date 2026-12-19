@@ -1,10 +1,36 @@
 export { BuckliteError, type ErrorCode } from "@bucklite/wasm/errors";
 
+/** Replication protocol mode stored in `format.json`. Note: `"multi_writer"` is **experimental**. */
 export type SyncMode = "single_writer" | "multi_writer";
 export type VfsConflictPolicy = "lww" | "conflict_copy";
 export type HydrationMode = "eager" | "background" | "on_demand";
+/** Write durability mode (`"manual"` by default, or `"sync_on_commit"`). */
+export type DurabilityMode = "manual" | "sync_on_commit";
 export type Compression = "zstd" | "none";
 export type BackendMode = "auto" | "native" | "wasm";
+
+export interface EncryptionConfig {
+  algorithm: "aes256_gcm_bke1";
+  key_id?: string;
+}
+
+export type RestoreTarget = { txid: number } | { timestampMs: number };
+
+export interface RestorePoint {
+  txid: number;
+  minTx: number;
+  timestampMs: number;
+  isSnapshot: boolean;
+  pageCount: number;
+  key: string;
+}
+
+export interface RestoreResult {
+  restoredFromTxId: number;
+  newTxId: number;
+  epoch: number;
+  pageCount: number;
+}
 
 export interface R2ObjectLike {
   key: string;
@@ -59,6 +85,7 @@ export interface BucketFormat {
   db_block_pages: number;
   compression: Compression;
   sync_mode: SyncMode;
+  encryption?: EncryptionConfig;
 }
 
 export interface VaultConfig {
@@ -71,6 +98,12 @@ export interface VaultConfig {
   syncMode?: SyncMode;
   vfsConflictPolicy?: VfsConflictPolicy;
   hydration?: HydrationMode;
+  /** Write durability mode: `"manual"` (default) or `"sync_on_commit"`. */
+  durability?: DurabilityMode;
+  /** 32-byte encryption key encoded as 64-char hex or 44-char base64 for client-side BKE1 AES-256-GCM. */
+  encryptionKey?: string;
+  /** Optional non-secret key identifier recorded in plaintext `format.json`. */
+  encryptionKeyId?: string;
   localCacheDir?: string;
   maxCacheBytes?: number;
   readOnly?: boolean;
@@ -157,6 +190,7 @@ export interface VaultDB {
   query<T = Record<string, unknown>>(sql: string, params?: SqlParam[]): Promise<T[]>;
   queryOne<T = Record<string, unknown>>(sql: string, params?: SqlParam[]): Promise<T | null>;
   transaction<T>(fn: (tx: VaultTx) => Promise<T>): Promise<T>;
+  /** @experimental Enables Mode B CRDT/HLC tracking for `tableName`. */
   enableMultiWriterTable(tableName: string): Promise<void>;
 }
 
@@ -165,6 +199,8 @@ export interface Vault {
   readonly fs: VaultFS;
   readonly db: VaultDB;
   sync(): Promise<SyncResult>;
+  listRestorePoints(): Promise<RestorePoint[]>;
+  restore(target: RestoreTarget): Promise<RestoreResult>;
   compactAndGC(opts?: GcOptions): Promise<GcResult>;
   close(): Promise<void>;
 }

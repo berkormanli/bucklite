@@ -18,6 +18,12 @@ import initWasm, {
   change_key,
   node_manifest_key,
   nodes_manifest_prefix,
+  bke1_header_len,
+  encrypt_object_bke1,
+  decrypt_object_bke1,
+  parse_bke1_header_json,
+  bke1_ciphertext_range_json,
+  decrypt_bke1_frames_range,
 } from "../pkg/bucklite_js_wasm.js";
 import { parseError } from "./errors.js";
 
@@ -90,6 +96,37 @@ export interface CodecBindings {
   nodeManifestKey(prefix: string, nodeId: string): string;
   nodesManifestPrefix(prefix: string): string;
   parseChunkHashFromKey(key: string): string | undefined;
+  bke1HeaderLen(): number;
+  encryptObjectBke1(masterKey: string, objectKey: string, plaintext: Uint8Array): Uint8Array;
+  decryptObjectBke1(masterKey: string, objectKey: string, ciphertext: Uint8Array): Uint8Array;
+  parseBke1Header(bytes: Uint8Array): Bke1HeaderDto;
+  bke1CiphertextRange(header: Bke1HeaderDto, start: number, end: number): Bke1FrameSpanDto | null;
+  decryptBke1FramesRange(
+    masterKey: string,
+    objectKey: string,
+    header: Bke1HeaderDto,
+    span: Bke1FrameSpanDto,
+    ciphertextSlice: Uint8Array,
+  ): Uint8Array;
+}
+
+export interface Bke1HeaderDto {
+  version: number;
+  cipher: number;
+  frame_size: number;
+  plaintext_len: number;
+  salt_hex: string;
+  nonce_prefix_hex: string;
+  flags: number;
+}
+
+export interface Bke1FrameSpanDto {
+  first_frame: number;
+  last_frame: number;
+  ct_start: number;
+  ct_end: number;
+  plaintext_offset_in_first_frame: number;
+  plaintext_range_len: number;
 }
 
 export interface EncodeLtxMeta {
@@ -122,6 +159,11 @@ export interface PageDirectoryDto {
   pages: PageEntryDto[];
 }
 
+export interface EncryptionConfigDto {
+  algorithm: "aes256_gcm_bke1";
+  key_id?: string;
+}
+
 export interface BucketFormatDto {
   spec_version: number;
   hash_algo: string;
@@ -130,6 +172,7 @@ export interface BucketFormatDto {
   db_block_pages: number;
   compression: "zstd" | "none";
   sync_mode: "single_writer" | "multi_writer";
+  encryption?: EncryptionConfigDto;
 }
 
 export interface SnapshotRefDto {
@@ -282,6 +325,51 @@ function buildBindings(): CodecBindings {
     },
     parseChunkHashFromKey(key) {
       return parse_chunk_hash_from_key(key) ?? undefined;
+    },
+    bke1HeaderLen() {
+      return bke1_header_len();
+    },
+    encryptObjectBke1(masterKey, objectKey, plaintext) {
+      try {
+        return encrypt_object_bke1(masterKey, objectKey, plaintext);
+      } catch (e) {
+        throw parseError(e, "ERR_INVALID_INPUT");
+      }
+    },
+    decryptObjectBke1(masterKey, objectKey, ciphertext) {
+      try {
+        return decrypt_object_bke1(masterKey, objectKey, ciphertext);
+      } catch (e) {
+        throw parseError(e, "ERR_CORRUPT_CHUNK");
+      }
+    },
+    parseBke1Header(bytes) {
+      try {
+        return JSON.parse(parse_bke1_header_json(bytes)) as Bke1HeaderDto;
+      } catch (e) {
+        throw parseError(e, "ERR_CORRUPT_CHUNK");
+      }
+    },
+    bke1CiphertextRange(header, start, end) {
+      try {
+        const res = bke1_ciphertext_range_json(JSON.stringify(header), start, end);
+        return res ? (JSON.parse(res) as Bke1FrameSpanDto) : null;
+      } catch (e) {
+        throw parseError(e, "ERR_CORRUPT_CHUNK");
+      }
+    },
+    decryptBke1FramesRange(masterKey, objectKey, header, span, ciphertextSlice) {
+      try {
+        return decrypt_bke1_frames_range(
+          masterKey,
+          objectKey,
+          JSON.stringify(header),
+          JSON.stringify(span),
+          ciphertextSlice,
+        );
+      } catch (e) {
+        throw parseError(e, "ERR_CORRUPT_CHUNK");
+      }
     },
   };
 }

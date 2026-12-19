@@ -25,6 +25,8 @@ char *bucklite_vault_hydration_status_json(BuckliteVaultHandle *handle);
 int32_t bucklite_vault_wait_for_hydration(BuckliteVaultHandle *handle);
 int32_t bucklite_vault_sync(BuckliteVaultHandle *handle);
 char *bucklite_vault_sync_json(BuckliteVaultHandle *handle);
+char *bucklite_vault_list_restore_points_json(BuckliteVaultHandle *handle);
+char *bucklite_vault_restore_json(BuckliteVaultHandle *handle, const char *target_json);
 char *bucklite_vault_compact_and_gc_json(BuckliteVaultHandle *handle, const char *opts_json);
 void bucklite_vault_close(BuckliteVaultHandle *handle);
 

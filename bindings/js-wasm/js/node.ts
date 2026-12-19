@@ -5,6 +5,7 @@ import { openWasmVault as openCore, type WasmVault, type WasmVaultConfig } from 
 
 export { BuckliteError, type ErrorCode } from "./errors.js";
 export {
+  EncryptedObjectStore,
   MemoryObjectStore,
   MetricsObjectStore,
   PrefixedObjectStore,
@@ -20,6 +21,9 @@ export type {
   FileStat,
   GcOptions,
   GcResult,
+  RestorePoint,
+  RestoreResult,
+  RestoreTarget,
   SqlParam,
   SyncResult,
   WasmVault,

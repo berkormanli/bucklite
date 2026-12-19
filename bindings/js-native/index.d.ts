@@ -18,6 +18,8 @@ export declare class NativeVault {
   hydrationStatus(): NativeHydrationStatus
   waitForHydration(): Promise<void>
   sync(): Promise<NativeSyncResult>
+  listRestorePoints(): Promise<Array<NativeRestorePoint>>
+  restore(target: NativeRestoreTarget): Promise<NativeRestoreResult>
   compactAndGc(options?: NativeGcOptions | undefined | null): Promise<NativeGcResult>
   close(): void
   fsWriteFile(path: string, data: Buffer, options?: NativeWriteOptions | undefined | null): Promise<NativeFileStat>
@@ -66,12 +68,18 @@ export interface NativeBucketFormat {
   dbBlockPages: number
   compression: string
   syncMode: string
+  encryption?: NativeEncryptionConfig
 }
 
 export interface NativeCredentials {
   accessKeyId: string
   secretAccessKey: string
   sessionToken?: string
+}
+
+export interface NativeEncryptionConfig {
+  algorithm: string
+  keyId?: string
 }
 
 export interface NativeExecuteResult {
@@ -122,6 +130,27 @@ export interface NativeObjectMeta {
   lastModifiedMs: number
 }
 
+export interface NativeRestorePoint {
+  txid: number
+  minTx: number
+  timestampMs: number
+  isSnapshot: boolean
+  pageCount: number
+  key: string
+}
+
+export interface NativeRestoreResult {
+  restoredFromTxid: number
+  newTxid: number
+  epoch: number
+  pageCount: number
+}
+
+export interface NativeRestoreTarget {
+  txid?: number
+  timestampMs?: number
+}
+
 export interface NativeSyncResult {
   pushedTxCount: number
   pulledTxCount: number
@@ -136,6 +165,9 @@ export interface NativeVaultConfig {
   credentials?: NativeCredentials
   syncMode?: string
   hydration?: string
+  durability?: string
+  encryptionKey?: string
+  encryptionKeyId?: string
   localCacheDir?: string
   maxCacheBytes?: number
   readOnly?: boolean

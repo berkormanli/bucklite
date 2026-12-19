@@ -1,6 +1,6 @@
 use bucklite::{
-    GcOptions, HydrationMode, MemoryStore, S3Credentials, SqlValue, SyncMode, VaultConfig,
-    WriteOptions, open_vault,
+    DurabilityMode, EncryptionKey, GcOptions, HydrationMode, MemoryStore, RestoreTarget,
+    S3Credentials, SqlValue, SyncMode, VaultConfig, WriteOptions, open_vault,
 };
 use serde_json::{Map, Value as JsonValue};
 use std::env;
@@ -25,6 +25,11 @@ struct CliOpts {
     grace_ms: u64,
     sync_mode: SyncMode,
     hydration: HydrationMode,
+    durability: DurabilityMode,
+    encryption_key: Option<String>,
+    encryption_key_id: Option<String>,
+    txid: Option<u64>,
+    timestamp_ms: Option<u64>,
     node_id: Option<String>,
 }
 
@@ -96,6 +101,27 @@ fn parse_opts(args: &[String]) -> Result<CliOpts, String> {
                 "on_demand" => opts.hydration = HydrationMode::OnDemand,
                 other => return Err(format!("invalid --hydration: {other}")),
             },
+            "--durability" => match next(&mut i)?.as_str() {
+                "manual" => opts.durability = DurabilityMode::Manual,
+                "sync_on_commit" => opts.durability = DurabilityMode::SyncOnCommit,
+                other => return Err(format!("invalid --durability: {other}")),
+            },
+            "--encryption-key" => opts.encryption_key = Some(next(&mut i)?),
+            "--encryption-key-id" => opts.encryption_key_id = Some(next(&mut i)?),
+            "--txid" => {
+                opts.txid = Some(
+                    next(&mut i)?
+                        .parse()
+                        .map_err(|e| format!("invalid --txid: {e}"))?,
+                );
+            }
+            "--timestamp-ms" => {
+                opts.timestamp_ms = Some(
+                    next(&mut i)?
+                        .parse()
+                        .map_err(|e| format!("invalid --timestamp-ms: {e}"))?,
+                );
+            }
             other => return Err(format!("unknown flag: {other}")),
         }
         i += 1;
@@ -107,10 +133,19 @@ fn build_config(opts: &CliOpts) -> Result<VaultConfig, String> {
     let bucket = opts
         .bucket
         .as_deref()
-        .ok_or_else(|| "missing --bucket s3://<bucket>[/<prefix>]".to_string())?;
-    let mut cfg = VaultConfig::s3(bucket)
+        .ok_or_else(|| "missing --bucket <s3://bucket[/prefix] | file:///path>".to_string())?;
+    let mut cfg = VaultConfig::from_uri(bucket)
+        .map_err(|e| e.to_string())?
         .sync_mode(opts.sync_mode)
-        .hydration(opts.hydration);
+        .hydration(opts.hydration)
+        .durability(opts.durability);
+    if let Some(raw_key) = &opts.encryption_key {
+        let key = EncryptionKey::parse(raw_key).map_err(|e| e.to_string())?;
+        cfg = cfg.encryption_key(key);
+    }
+    if let Some(key_id) = &opts.encryption_key_id {
+        cfg = cfg.encryption_key_id(key_id);
+    }
     if let Some(ep) = &opts.endpoint {
         cfg = cfg.endpoint(ep);
     }
@@ -212,7 +247,9 @@ fn deterministic_pattern(len: usize) -> Vec<u8> {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else {
-        eprintln!("Usage: bucklite-cli <demo|write-file|read-file|exec|query|compact> [options]");
+        eprintln!(
+            "Usage: bucklite-cli <demo|write-file|read-file|exec|query|compact|restore-points|restore> [options]"
+        );
         std::process::exit(2);
     };
 
@@ -315,6 +352,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "live_chunks": res.live_chunks,
                     "deleted_chunks": res.deleted_chunks,
                     "reclaimed_bytes": res.reclaimed_bytes,
+                })
+            );
+            vault.close();
+        }
+        "restore-points" => {
+            let vault = open_vault(cfg.read_only(true)).await?;
+            let pts = vault.list_restore_points().await?;
+            let out: Vec<JsonValue> = pts
+                .into_iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "txid": p.txid,
+                        "min_tx": p.min_tx,
+                        "timestamp_ms": p.timestamp_ms,
+                        "is_snapshot": p.is_snapshot,
+                        "page_count": p.page_count,
+                        "key": p.key,
+                    })
+                })
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            vault.close();
+        }
+        "restore" => {
+            let target = match (opts.txid, opts.timestamp_ms) {
+                (Some(txid), None) => RestoreTarget::TxId(txid),
+                (None, Some(ts)) => RestoreTarget::TimestampMs(ts),
+                _ => return Err("provide exactly one of --txid or --timestamp-ms".into()),
+            };
+            let vault = open_vault(cfg).await?;
+            let res = vault.restore(target).await?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "restored_from_txid": res.restored_from_txid,
+                    "new_txid": res.new_txid,
+                    "epoch": res.epoch,
+                    "page_count": res.page_count,
                 })
             );
             vault.close();

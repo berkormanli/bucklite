@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Pure, WASM-compatible Bucklite core crate.
 //!
 //! Contains wire format codecs (`.chk`, `.ltx`/`.snap`, `.chg`), bucket key builders,
@@ -6,6 +7,7 @@
 pub mod chg;
 pub mod chunk;
 pub mod compress;
+pub mod crypto;
 pub mod error;
 pub mod format;
 pub mod hlc;
@@ -19,12 +21,19 @@ pub use chg::{
     encode_chg,
 };
 pub use chunk::{CHK_FLAG_ZSTD, CHK_HEADER_LEN, CHK_MAGIC, decode_chunk, encode_chunk, hash_bytes};
-pub use compress::{DEFAULT_ZSTD_LEVEL, compress_zstd, decompress_zstd};
+pub use compress::{DEFAULT_ZSTD_LEVEL, MAX_DECOMPRESS_BYTES, compress_zstd, decompress_zstd};
+pub use crypto::{
+    BKE1_CIPHER_AES256_GCM, BKE1_DEFAULT_FRAME_SIZE, BKE1_HEADER_LEN, BKE1_MAGIC,
+    BKE1_MAX_FRAME_SIZE, BKE1_MIN_FRAME_SIZE, BKE1_TAG_LEN, BKE1_VERSION, Bke1FrameSpan,
+    Bke1Header, EncryptionKey, bke1_ciphertext_range_for_plaintext_range,
+    decrypt_bke1_frames_range, decrypt_cache_blob, decrypt_object, encrypt_cache_blob,
+    encrypt_object, encrypt_object_with_frame_size, parse_bke1_header,
+};
 pub use error::{BuckliteError, ErrorCode, Result};
 pub use format::{
     BucketFormat, Compression, DEFAULT_DB_BLOCK_PAGES, DEFAULT_DB_PAGE_SIZE, DEFAULT_FS_CHUNK_SIZE,
-    HASH_ALGO_BLAKE3, HydrationMode, MAX_FS_CHUNK_SIZE, MIN_FS_CHUNK_SIZE, ROOT_NODE_ID,
-    SPEC_VERSION, SyncMode, VfsConflictPolicy,
+    DurabilityMode, EncryptionAlgorithm, EncryptionConfig, HASH_ALGO_BLAKE3, HydrationMode,
+    MAX_FS_CHUNK_SIZE, MIN_FS_CHUNK_SIZE, ROOT_NODE_ID, SPEC_VERSION, SyncMode, VfsConflictPolicy,
 };
 pub use hlc::Hlc;
 pub use lru::ByteLruCache;

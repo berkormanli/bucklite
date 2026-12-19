@@ -89,10 +89,11 @@
         <a href="#vfs">5. App-Level VFS (vault.fs)</a>
         <a href="#sqlite">6. Synced SQLite (vault.db)</a>
         <a href="#sync-modes">7. Sync Modes &amp; Compaction</a>
-        <a href="#workers">8. Cloudflare Workers &amp; R2</a>
-        <a href="#minio">9. Local MinIO Testing</a>
-        <a href="#errors">10. Error Handling</a>
-        <a href="#wire-format">11. Wire Format &amp; Keys</a>
+        <a href="#hardening">8. Durability, Encryption &amp; PITR</a>
+        <a href="#workers">9. Cloudflare Workers &amp; R2</a>
+        <a href="#minio">10. Local MinIO Testing</a>
+        <a href="#errors">11. Error Handling</a>
+        <a href="#wire-format">12. Wire Format &amp; Keys</a>
       </nav>
     </aside>
 
@@ -108,6 +109,7 @@
           <li><a href="#vfs">App-Level VFS</a></li>
           <li><a href="#sqlite">Synced SQLite</a></li>
           <li><a href="#sync-modes">Sync &amp; Compaction</a></li>
+          <li><a href="#hardening">Durability, Encryption &amp; PITR</a></li>
           <li><a href="#workers">Cloudflare Workers</a></li>
           <li><a href="#minio">Local MinIO</a></li>
           <li><a href="#errors">Error Handling</a></li>
@@ -169,14 +171,15 @@
               <div class="panel-inner">
                 <div class="code-surface">
                   <div class="code-head">
-                    <span class="code-title">Install &amp; build workspace (pnpm)</span>
+                    <span class="code-title">Install (pnpm)</span>
                     <button type="button" class="copy-btn" data-copy>Copy</button>
                   </div>
-                  <pre><code><span class="tok-cm"># From the bucklite repository</span>
+                  <pre><code><span class="tok-cm"># Install published package (prebuilt native binaries for 6 platforms + WASM)</span>
+<span class="tok-prompt">$ </span>pnpm add bucklite
+
+<span class="tok-cm"># Or build from source in the monorepo</span>
 <span class="tok-prompt">$ </span>pnpm install
 <span class="tok-prompt">$ </span>pnpm build:native &amp;&amp; pnpm build:wasm &amp;&amp; pnpm build:sdk
-
-<span class="tok-cm"># Run runtime integration tests</span>
 <span class="tok-prompt">$ </span>pnpm test:node &amp;&amp; pnpm test:bun &amp;&amp; pnpm test:deno</code></pre>
                 </div>
               </div>
@@ -235,7 +238,8 @@
                     <span class="code-title">Go (CGO bucklite-ffi + modernc.org/sqlite/vfs)</span>
                     <button type="button" class="copy-btn" data-copy>Copy</button>
                   </div>
-                  <pre><code><span class="tok-prompt">$ </span>cargo build --release -p bucklite-ffi
+                  <pre><code><span class="tok-prompt">$ </span>go get github.com/berkormanli/bucklite/bindings/go
+<span class="tok-prompt">$ </span>cargo build --release -p bucklite-ffi
 <span class="tok-prompt">$ </span>cd bindings/go &amp;&amp; go test -count=1 -v -race ./...</code></pre>
                 </div>
               </div>
@@ -313,18 +317,18 @@ console.<span class="tok-fn">log</span>(<span class="tok-str">"Synced tx:"</span
                     <span class="code-title">main.rs</span>
                     <button type="button" class="copy-btn" data-copy>Copy</button>
                   </div>
-                  <pre><code><span class="tok-kw">use</span> bucklite::{open_vault, Hydration, SyncMode, VaultConfig};
+                  <pre><code><span class="tok-kw">use</span> bucklite::{open_vault, HydrationMode, SyncMode, VaultConfig, WriteOptions};
 
 <span class="tok-kw">let</span> vault = <span class="tok-fn">open_vault</span>(
     VaultConfig::<span class="tok-fn">s3</span>(<span class="tok-str">"s3://my-bucket/app"</span>)
         .<span class="tok-fn">sync_mode</span>(SyncMode::SingleWriter)
-        .<span class="tok-fn">hydration</span>(Hydration::Background),
+        .<span class="tok-fn">hydration</span>(HydrationMode::Background),
 ).<span class="tok-kw">await</span>?;
 
-vault.<span class="tok-fn">fs</span>().<span class="tok-fn">write_file</span>(<span class="tok-str">"/notes/welcome.txt"</span>, b<span class="tok-str">"Hello from Rust!"</span>).<span class="tok-kw">await</span>?;
-<span class="tok-kw">let</span> rows = vault.<span class="tok-fn">db</span>().<span class="tok-fn">query</span>(<span class="tok-str">"SELECT id, name, size FROM _vfs_nodes"</span>, ()).<span class="tok-kw">await</span>?;
+vault.<span class="tok-fn">fs</span>().<span class="tok-fn">write_file</span>(<span class="tok-str">"/notes/welcome.txt"</span>, b<span class="tok-str">"Hello from Rust!"</span>, WriteOptions::<span class="tok-fn">default</span>()).<span class="tok-kw">await</span>?;
+<span class="tok-kw">let</span> rows = vault.<span class="tok-fn">db</span>().<span class="tok-fn">query</span>(<span class="tok-str">"SELECT id, name, size FROM _vfs_nodes"</span>, <span class="tok-kw">vec!</span>[]).<span class="tok-kw">await</span>?;
 <span class="tok-kw">let</span> res = vault.<span class="tok-fn">sync</span>().<span class="tok-kw">await</span>?;
-vault.<span class="tok-fn">close</span>().<span class="tok-kw">await</span>?;</code></pre>
+vault.<span class="tok-fn">close</span>();</code></pre>
                 </div>
               </div>
             </div>
@@ -399,7 +403,7 @@ err = vault.<span class="tok-fn">Sync</span>(ctx)</code></pre>
                 <th><code>bucket</code></th>
                 <td><code>string | R2Bucket</code></td>
                 <td><em>required</em></td>
-                <td>S3 URI (<code>s3://bucket/prefix</code>), R2 endpoint, or Cloudflare <code>R2Bucket</code> binding.</td>
+                <td>S3 URI (<code>s3://bucket/prefix</code>), local directory URI (<code>file:///path</code>), or Cloudflare <code>R2Bucket</code> binding.</td>
               </tr>
               <tr>
                 <th><code>endpoint</code></th>
@@ -423,7 +427,25 @@ err = vault.<span class="tok-fn">Sync</span>(ctx)</code></pre>
                 <th><code>syncMode</code></th>
                 <td><code>"single_writer" | "multi_writer"</code></td>
                 <td><code>"single_writer"</code></td>
-                <td>Must match <code>format.json</code> if the bucket is already initialized.</td>
+                <td>Must match <code>format.json</code>. Note: <code>"multi_writer"</code> is <strong>experimental</strong>.</td>
+              </tr>
+              <tr>
+                <th><code>durability</code></th>
+                <td><code>"manual" | "sync_on_commit"</code></td>
+                <td><code>"manual"</code></td>
+                <td><code>"manual"</code> keeps commits local until <code>sync()</code>; <code>"sync_on_commit"</code> flushes on every autocommit write/commit.</td>
+              </tr>
+              <tr>
+                <th><code>encryptionKey</code></th>
+                <td><code>string?</code></td>
+                <td><code>undefined</code></td>
+                <td>32-byte key (64-char hex or 44-char base64) for client-side <code>BKE1</code> AES-256-GCM encryption at rest.</td>
+              </tr>
+              <tr>
+                <th><code>encryptionKeyId</code></th>
+                <td><code>string?</code></td>
+                <td><code>undefined</code></td>
+                <td>Optional non-secret key identifier stored in plaintext <code>format.json</code>.</td>
               </tr>
               <tr>
                 <th><code>hydration</code></th>
@@ -534,7 +556,7 @@ err = vault.<span class="tok-fn">Sync</span>(ctx)</code></pre>
               <tr><th><code>query</code></th><td><code>&lt;T&gt;(sql, params?) → T[]</code></td><td>Executes a <code>SELECT</code> query and returns typed rows.</td></tr>
               <tr><th><code>queryOne</code></th><td><code>&lt;T&gt;(sql, params?) → T | null</code></td><td>Returns the first matching row or <code>null</code>.</td></tr>
               <tr><th><code>transaction</code></th><td><code>(fn) → Promise&lt;T&gt;</code></td><td>Runs an atomic SQLite transaction (rolls back on error).</td></tr>
-              <tr><th><code>enableMultiWriterTable</code></th><td><code>(tableName) → void</code></td><td><em>(Mode B)</em> Installs HLC change-tracking triggers on a user table.</td></tr>
+              <tr><th><code>enableMultiWriterTable</code></th><td><code>(tableName) → void</code></td><td><strong>Experimental</strong> <em>(Mode B)</em> Installs HLC change-tracking triggers on a user table.</td></tr>
             </tbody>
           </table>
         </div>
@@ -549,14 +571,49 @@ err = vault.<span class="tok-fn">Sync</span>(ctx)</code></pre>
         <h2>7. Sync Modes &amp; Compaction</h2>
         <ul>
           <li><strong>Mode A (<code>single_writer</code>):</strong> Uploads immutable <code>.ltx</code> segments to <code>db/ltx/</code> and CAS-updates <code>manifests/head.json</code> using <code>If-Match</code>. Pulls check <code>If-None-Match</code> for cheap HTTP <code>304</code> polls.</li>
-          <li><strong>Mode B (<code>multi_writer</code>):</strong> Call <code>vault.db.enableMultiWriterTable("items")</code> to install HLC triggers. Each <code>sync()</code> drains <code>_sync_oplog</code> into a <code>.chg</code> batch, lists <code>manifests/nodes/*.json</code>, and merges unseen peer changes with cell-level LWW semantics.</li>
+          <li><strong>Mode B (<code>multi_writer</code> — Experimental):</strong> Call <code>vault.db.enableMultiWriterTable("items")</code> to install HLC triggers. Each <code>sync()</code> drains <code>_sync_oplog</code> into a <code>.chg</code> batch, lists <code>manifests/nodes/*.json</code>, and merges unseen peer changes with cell-level LWW semantics. Schema-evolution sync and <code>.chg</code> compaction are not yet supported.</li>
           <li><strong>Compaction &amp; GC:</strong> Run <code>await vault.compactAndGC()</code> periodically (cron, CLI, or background job). Mode A compacts segments into a fresh <code>.snap</code> when <code>segments.length &gt; 32</code>, then marks and sweeps unreferenced chunks older than <code>gracePeriodMs</code> (default 24h).</li>
         </ul>
       </section>
 
-      <!-- 8. Cloudflare Workers -->
+      <!-- 8. Durability, Encryption, Local Store & PITR -->
+      <section id="hardening" class="doc-section" tabindex="-1">
+        <h2>8. Durability, Encryption, Local Store &amp; Restore</h2>
+        <ul>
+          <li><strong>Stability statement:</strong> Mode A (<code>single_writer</code>) is <strong>Beta</strong>. Mode B (<code>multi_writer</code>) is <strong>Experimental</strong>.</li>
+          <li><strong>Durability &amp; loss window:</strong> Under the default <code>durability: "manual"</code>, commits remain local until <code>sync()</code> runs (or <code>autoSyncIntervalMs</code> fires); uncommitted writes are lost on crash. Set <code>durability: "sync_on_commit"</code> to flush automatically on every autocommit statement, batch, or transaction <code>COMMIT</code>.</li>
+          <li><strong>Client-side encryption (<code>BKE1</code>):</strong> Supply a 32-byte <code>encryptionKey</code> to encrypt every object (except plaintext <code>format.json</code>) and local disk cache entry with seekable framed AES-256-GCM using per-object BLAKE3-derived subkeys. O(1) HTTP <code>Range</code> reads remain supported.</li>
+          <li><strong>Self-hosted local directory store:</strong> Use <code>bucket: "file:///var/lib/bucklite"</code> (or <code>VaultConfig::local_dir()</code> in Rust) to run without S3 using atomic temp-file + <code>sync_data</code> + <code>rename</code> writes and cross-process CAS locking.</li>
+          <li><strong>Point-in-time restore (Mode A):</strong> Call <code>await vault.listRestorePoints()</code> and <code>await vault.restore({ txid })</code> or <code>{ timestampMs }</code>. Restores publish a new forward snapshot at <code>head.txid + 1</code> so history stays immutable and both SQLite tables and VFS files roll back together.</li>
+          <li><strong>Known limits:</strong> No automatic key rotation yet; Mode B lacks schema-evolution sync, <code>.chg</code> compaction, and PITR; <code>unsafe</code> is restricted to <code>bucklite-ffi</code> and <code>bucklite-sqlite/src/vfs.rs</code> (tested with AddressSanitizer in CI). See <a href="https://github.com/berkormanli/bucklite/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG.md ↗</a>.</li>
+        </ul>
+
+        <div class="code-surface">
+          <div class="code-head">
+            <span class="code-title">hardened-vault.ts — local dir, BKE1 encryption, sync_on_commit &amp; PITR</span>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
+          </div>
+          <pre><code><span class="tok-kw">import</span> { openVault } <span class="tok-kw">from</span> <span class="tok-str">"bucklite"</span>;
+
+<span class="tok-kw">const</span> vault = <span class="tok-kw">await</span> <span class="tok-fn">openVault</span>({
+  bucket: <span class="tok-str">"file:///var/lib/bucklite/app"</span>,  <span class="tok-cm">// self-hosted local directory store</span>
+  durability: <span class="tok-str">"sync_on_commit"</span>,            <span class="tok-cm">// flush on every commit / tx COMMIT</span>
+  encryptionKey: process.env.BUCKLITE_KEY, <span class="tok-cm">// 64-char hex or 44-char base64</span>
+  encryptionKeyId: <span class="tok-str">"primary-2026-v1"</span>,      <span class="tok-cm">// optional non-secret metadata</span>
+});
+
+<span class="tok-cm">// Inspect available restore points and roll SQLite + VFS back cleanly</span>
+<span class="tok-kw">const</span> points = <span class="tok-kw">await</span> vault.<span class="tok-fn">listRestorePoints</span>();
+<span class="tok-kw">await</span> vault.<span class="tok-fn">restore</span>({ txid: points[<span class="tok-num">0</span>].txid });
+<span class="tok-cm">// or by timestamp: await vault.restore({ timestampMs: Date.now() - 3_600_000 });</span>
+
+<span class="tok-kw">await</span> vault.<span class="tok-fn">close</span>();</code></pre>
+        </div>
+      </section>
+
+      <!-- 9. Cloudflare Workers -->
       <section id="workers" class="doc-section" tabindex="-1">
-        <h2>8. Cloudflare Workers &amp; R2</h2>
+        <h2>9. Cloudflare Workers &amp; R2</h2>
         <p>
           Use <code>@bucklite/wasm</code> with your native Cloudflare <code>R2Bucket</code> binding. Bind it in <code>wrangler.jsonc</code>:
         </p>
@@ -579,26 +636,28 @@ err = vault.<span class="tok-fn">Sync</span>(ctx)</code></pre>
         </div>
       </section>
 
-      <!-- 9. Local MinIO -->
+      <!-- 10. Local MinIO -->
       <section id="minio" class="doc-section" tabindex="-1">
-        <h2>9. Local Testing with MinIO</h2>
+        <h2>10. Local Testing with MinIO</h2>
         <p>
-          The repository includes a Docker Compose MinIO environment (<code>examples/minio-smoke/</code>) that exercises Mode A write/sync, on-demand range reads, CAS fencing, GC, and Mode B multi-writer sync against a real S3 server:
+          The repository includes a Docker Compose MinIO environment (<code>examples/minio-smoke/</code>) that exercises Mode A write/sync, on-demand range reads, CAS fencing, 5-writer concurrent races, durability crash checks, BKE1 encryption, PITR restore, GC, and Mode B multi-writer sync against a real S3 server:
         </p>
         <div class="code-surface">
           <div class="code-head">
             <span class="code-title">MinIO smoke test workflow</span>
             <button type="button" class="copy-btn" data-copy>Copy</button>
           </div>
-          <pre><code><span class="tok-prompt">$ </span>pnpm minio:up     <span class="tok-cm"># Starts MinIO (:9000 API, :9001 Console) + creates bucklite-dev</span>
-<span class="tok-prompt">$ </span>pnpm test:minio   <span class="tok-cm"># Runs end-to-end Mode A, range read, CAS, GC, and Mode B checks</span>
-<span class="tok-prompt">$ </span>pnpm minio:down   <span class="tok-cm"># Stops MinIO and cleans up temporary volumes</span></code></pre>
+          <pre><code><span class="tok-prompt">$ </span>pnpm minio:up          <span class="tok-cm"># Starts MinIO (:9000 API, :9001 Console) + creates bucklite-dev</span>
+<span class="tok-prompt">$ </span>pnpm test:minio        <span class="tok-cm"># Mode A, range read, CAS fencing, GC, and Mode B checks</span>
+<span class="tok-prompt">$ </span>pnpm test:minio:crash  <span class="tok-cm"># 5-writer race, manual vs sync_on_commit, BKE1 encryption, PITR</span>
+<span class="tok-prompt">$ </span>pnpm test:minio:bun    <span class="tok-cm"># Runs both suites under Bun</span>
+<span class="tok-prompt">$ </span>pnpm minio:down        <span class="tok-cm"># Stops MinIO and cleans up temporary volumes</span></code></pre>
         </div>
       </section>
 
-      <!-- 10. Error Handling -->
+      <!-- 11. Error Handling -->
       <section id="errors" class="doc-section" tabindex="-1">
-        <h2>10. Error Handling</h2>
+        <h2>11. Error Handling</h2>
         <p>
           Every SDK maps core Rust errors onto the same seven typed error codes:
         </p>
@@ -643,9 +702,9 @@ err = vault.<span class="tok-fn">Sync</span>(ctx)</code></pre>
         </div>
       </section>
 
-      <!-- 11. Wire Format -->
+      <!-- 12. Wire Format -->
       <section id="wire-format" class="doc-section" tabindex="-1">
-        <h2>11. Wire Format &amp; Storage Layout</h2>
+        <h2>12. Wire Format &amp; Storage Layout</h2>
         <p>
           Every initialized bucket starts with an immutable <code>format.json</code> created via <code>If-None-Match: *</code>:
         </p>
@@ -661,7 +720,11 @@ err = vault.<span class="tok-fn">Sync</span>(ctx)</code></pre>
   <span class="tok-str">"db_page_size"</span>: <span class="tok-num">4096</span>,
   <span class="tok-str">"db_block_pages"</span>: <span class="tok-num">16</span>,
   <span class="tok-str">"compression"</span>: <span class="tok-str">"zstd"</span>,
-  <span class="tok-str">"sync_mode"</span>: <span class="tok-str">"single_writer"</span>
+  <span class="tok-str">"sync_mode"</span>: <span class="tok-str">"single_writer"</span>,
+  <span class="tok-str">"encryption"</span>: {
+    <span class="tok-str">"algorithm"</span>: <span class="tok-str">"aes256_gcm_bke1"</span>,
+    <span class="tok-str">"key_id"</span>: <span class="tok-str">"primary-2026-v1"</span>
+  }
 }</code></pre>
         </div>
         <p>
@@ -682,6 +745,7 @@ err = vault.<span class="tok-fn">Sync</span>(ctx)</code></pre>
         <a href="index.html">Overview</a>
         <a href="#install">Install</a>
         <a href="#errors">Error Codes</a>
+        <a href="https://github.com/berkormanli/bucklite/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
         <a href="https://github.com/berkormanli/bucklite" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a href="https://github.com/berkormanli/bucklite/tree/main/branding-pack" target="_blank" rel="noopener noreferrer">Brand Pack</a>
       </nav>

@@ -20,6 +20,7 @@ fn db_config(hydration: HydrationMode, writer_id: &str, read_only: bool) -> Sqli
     SqliteDbConfig {
         format: BucketFormat::default(),
         hydration,
+        durability: Default::default(),
         max_cache_bytes: 64 * 1024 * 1024,
         read_only,
         writer_id: writer_id.to_string(),

@@ -7,8 +7,51 @@ type SyncMode string
 
 const (
 	SingleWriter SyncMode = "single_writer"
-	MultiWriter  SyncMode = "multi_writer"
+	// MultiWriter is experimental: lock-free CRDT/HLC logical change-set replication.
+	// Does not yet support schema-evolution synchronization or .chg compaction.
+	MultiWriter SyncMode = "multi_writer"
 )
+
+// DurabilityMode controls when local SQLite commits are synced to object storage.
+type DurabilityMode string
+
+const (
+	// DurabilityManual keeps commits local until Sync() is called (or AutoSyncIntervalMs ticks).
+	DurabilityManual DurabilityMode = "manual"
+	// DurabilitySyncOnCommit calls Sync() automatically after every autocommit write or transaction commit.
+	DurabilitySyncOnCommit DurabilityMode = "sync_on_commit"
+)
+
+// EncryptionConfig records client-side encryption metadata in plaintext format.json.
+type EncryptionConfig struct {
+	Algorithm string `json:"algorithm"`
+	KeyID     string `json:"key_id,omitempty"`
+}
+
+// RestoreTarget selects a historical Mode A point-in-time restore target.
+// Exactly one of TxID or TimestampMs should be set.
+type RestoreTarget struct {
+	TxID        *uint64 `json:"txid,omitempty"`
+	TimestampMs *uint64 `json:"timestamp_ms,omitempty"`
+}
+
+// RestorePoint describes a reconstructable historical transaction.
+type RestorePoint struct {
+	TxID        uint64 `json:"txid"`
+	MinTx       uint64 `json:"min_tx"`
+	TimestampMs uint64 `json:"timestamp_ms"`
+	IsSnapshot  bool   `json:"is_snapshot"`
+	PageCount   uint32 `json:"page_count"`
+	Key         string `json:"key"`
+}
+
+// RestoreResult summarizes a completed point-in-time restore.
+type RestoreResult struct {
+	RestoredFromTxID uint64 `json:"restored_from_txid"`
+	NewTxID          uint64 `json:"new_txid"`
+	Epoch            uint32 `json:"epoch"`
+	PageCount        uint32 `json:"page_count"`
+}
 
 // HydrationMode controls how SQLite pages are fetched from object storage.
 type HydrationMode string
@@ -50,6 +93,9 @@ type Config struct {
 	Credentials         *Credentials      `json:"credentials,omitempty"`
 	SyncMode            SyncMode          `json:"sync_mode,omitempty"`
 	Hydration           HydrationMode     `json:"hydration,omitempty"`
+	Durability          DurabilityMode    `json:"durability,omitempty"`
+	EncryptionKey       string            `json:"encryption_key,omitempty"`
+	EncryptionKeyID     string            `json:"encryption_key_id,omitempty"`
 	LocalCacheDir       string            `json:"local_cache_dir,omitempty"`
 	MaxCacheBytes       uint64            `json:"max_cache_bytes,omitempty"`
 	ReadOnly            bool              `json:"read_only,omitempty"`
@@ -70,8 +116,9 @@ type BucketFormat struct {
 	FsChunkSize  uint32      `json:"fs_chunk_size"`
 	DbPageSize   uint32      `json:"db_page_size"`
 	DbBlockPages uint32      `json:"db_block_pages"`
-	Compression  Compression `json:"compression"`
-	SyncMode     SyncMode    `json:"sync_mode"`
+	Compression  Compression       `json:"compression"`
+	SyncMode     SyncMode          `json:"sync_mode"`
+	Encryption   *EncryptionConfig `json:"encryption,omitempty"`
 }
 
 // HydrationStatus reports local SQLite block hydration progress.

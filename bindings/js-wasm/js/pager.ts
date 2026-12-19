@@ -48,6 +48,79 @@ export interface CompactOutcome {
   deletedSegments: number;
 }
 
+export type RestoreTarget = { txid: number } | { timestampMs: number };
+
+export interface RestorePoint {
+  txid: number;
+  minTx: number;
+  timestampMs: number;
+  isSnapshot: boolean;
+  pageCount: number;
+  key: string;
+}
+
+export interface RestoreResult {
+  restoredFromTxId: number;
+  newTxId: number;
+  epoch: number;
+  pageCount: number;
+}
+
+const LTX_HEADER_LEN = 48;
+const LTX_FLAG_SNAPSHOT = 0x0001;
+const LTX_FLAG_ZSTD_BLOCKS = 0x0002;
+
+interface DiscoveredDbObject {
+  key: string;
+  isSnapshot: boolean;
+  zstdBlocks: boolean;
+  pageSize: number;
+  pageCount: number;
+  minTx: number;
+  maxTx: number;
+  timestampMs: number;
+  dirOffset: number;
+  dirLen: number;
+}
+
+function parseLtxHeaderBytes(buf: Uint8Array): {
+  isSnapshot: boolean;
+  zstdBlocks: boolean;
+  pageSize: number;
+  pageCount: number;
+  minTx: number;
+  maxTx: number;
+  timestampMs: number;
+} | null {
+  if (buf.byteLength < LTX_HEADER_LEN) return null;
+  if (buf[0] !== 0x42 || buf[1] !== 0x4c || buf[2] !== 0x54 || buf[3] !== 0x58) {
+    return null; // "BLTX"
+  }
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const flags = dv.getUint16(6, true);
+  return {
+    isSnapshot: (flags & LTX_FLAG_SNAPSHOT) !== 0,
+    zstdBlocks: (flags & LTX_FLAG_ZSTD_BLOCKS) !== 0,
+    pageSize: dv.getUint32(8, true),
+    pageCount: dv.getUint32(12, true),
+    minTx: Number(dv.getBigUint64(16, true)),
+    maxTx: Number(dv.getBigUint64(24, true)),
+    timestampMs: Number(dv.getBigUint64(32, true)),
+  };
+}
+
+function parseLtxTrailerBytes(buf: Uint8Array): { dirOffset: number; dirLen: number } | null {
+  if (buf.byteLength < LTX_TRAILER_LEN) return null;
+  if (buf[16] !== 0x58 || buf[17] !== 0x54 || buf[18] !== 0x4c || buf[19] !== 0x42) {
+    return null; // "XTLB"
+  }
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  return {
+    dirOffset: Number(dv.getBigUint64(0, true)),
+    dirLen: dv.getUint32(8, true),
+  };
+}
+
 function buildSegmentSource(key: string, zstdBlocks: boolean, directory: PageDirectoryDto): SegmentSource {
   const blockPages: Array<Array<{ page_num: number; offset_in_block: number }>> =
     directory.blocks.map(() => []);
@@ -521,6 +594,240 @@ export class BuckliteWaSqliteVfs extends FacadeVFS {
 
     const deletedSegments = await this.sweepExpiredDbObjects(newManifest, options.retentionWindowMs);
     return { compacted: true, snapshotTxId: newManifest.txid, deletedSegments };
+  }
+
+  private async scanDbObjects(): Promise<DiscoveredDbObject[]> {
+    const out: DiscoveredDbObject[] = [];
+    for (const prefix of ["db/snapshots/", "db/ltx/"]) {
+      const items = await this.store.list(prefix);
+      for (const item of items) {
+        if (!item.key.endsWith(".snap") && !item.key.endsWith(".ltx")) continue;
+        let metaSize = item.size;
+        try {
+          const headMeta = await this.store.head(item.key);
+          metaSize = headMeta.size;
+        } catch {
+          // fall back to list size
+        }
+        if (metaSize < LTX_HEADER_LEN + LTX_TRAILER_LEN) continue;
+        const hdrBytes = await this.store.getRange(item.key, 0, LTX_HEADER_LEN);
+        const hdr = parseLtxHeaderBytes(hdrBytes);
+        if (!hdr) continue;
+        const trBytes = await this.store.getRange(item.key, metaSize - LTX_TRAILER_LEN, metaSize);
+        const tr = parseLtxTrailerBytes(trBytes);
+        if (!tr) continue;
+        out.push({
+          key: item.key,
+          isSnapshot: hdr.isSnapshot,
+          zstdBlocks: hdr.zstdBlocks,
+          pageSize: hdr.pageSize,
+          pageCount: hdr.pageCount,
+          minTx: hdr.minTx,
+          maxTx: hdr.maxTx,
+          timestampMs: hdr.timestampMs,
+          dirOffset: tr.dirOffset,
+          dirLen: tr.dirLen,
+        });
+      }
+    }
+    return out;
+  }
+
+  private buildRestoreChain(objs: DiscoveredDbObject[], targetTxId: number): DiscoveredDbObject[] | null {
+    const snap = objs
+      .filter((o) => o.isSnapshot && o.maxTx <= targetTxId)
+      .sort((a, b) => b.maxTx - a.maxTx)[0];
+    if (snap && snap.maxTx === targetTxId) {
+      return [snap];
+    }
+
+    const chain: DiscoveredDbObject[] = [];
+    let cursor: number;
+    if (snap) {
+      chain.push(snap);
+      cursor = snap.maxTx;
+    } else {
+      cursor = 0;
+    }
+
+    const ltx = objs
+      .filter((o) => !o.isSnapshot && o.maxTx <= targetTxId)
+      .sort((a, b) => a.minTx - b.minTx || b.maxTx - a.maxTx);
+
+    while (cursor < targetTxId) {
+      const next = ltx
+        .filter((o) => o.minTx <= cursor + 1 && o.maxTx > cursor)
+        .sort((a, b) => b.maxTx - a.maxTx)[0];
+      if (!next) return null;
+      chain.push(next);
+      cursor = next.maxTx;
+    }
+    return chain;
+  }
+
+  async listRestorePoints(): Promise<RestorePoint[]> {
+    const objs = await this.scanDbObjects();
+    const byTx = new Map<number, DiscoveredDbObject>();
+    for (const o of objs) {
+      const prev = byTx.get(o.maxTx);
+      if (!prev || (o.isSnapshot && !prev.isSnapshot)) {
+        byTx.set(o.maxTx, o);
+      }
+    }
+    const candidates = Array.from(byTx.values()).sort((a, b) => a.maxTx - b.maxTx);
+    const points: RestorePoint[] = [];
+    for (const o of candidates) {
+      if (this.buildRestoreChain(objs, o.maxTx)) {
+        points.push({
+          txid: o.maxTx,
+          minTx: o.minTx,
+          timestampMs: o.timestampMs,
+          isSnapshot: o.isSnapshot,
+          pageCount: o.pageCount,
+          key: o.key,
+        });
+      }
+    }
+    return points;
+  }
+
+  async restore(target: RestoreTarget): Promise<RestoreResult> {
+    if (this.readOnly) {
+      throw new BuckliteError("ERR_READ_ONLY", "cannot restore a read-only vault");
+    }
+    const objs = await this.scanDbObjects();
+    if (objs.length === 0) {
+      throw new BuckliteError("ERR_NOT_FOUND", "no historical snapshots or LTX segments found");
+    }
+    const points = await this.listRestorePoints();
+    let chosen: RestorePoint | undefined;
+    if ("txid" in target) {
+      chosen = points.find((p) => p.txid === target.txid);
+      if (!chosen) {
+        throw new BuckliteError("ERR_NOT_FOUND", `restore point for txid ${target.txid} not found`);
+      }
+    } else {
+      chosen = points
+        .filter((p) => p.timestampMs <= target.timestampMs)
+        .sort((a, b) => b.txid - a.txid)[0];
+      if (!chosen) {
+        throw new BuckliteError(
+          "ERR_NOT_FOUND",
+          `no restore point found at or before timestamp_ms ${target.timestampMs}`,
+        );
+      }
+    }
+
+    const chain = this.buildRestoreChain(objs, chosen.txid);
+    if (!chain || chain.length === 0) {
+      throw new BuckliteError("ERR_NOT_FOUND", `incomplete segment chain for txid ${chosen.txid}`);
+    }
+
+    const tempSources: SegmentSource[] = [];
+    const tempPageMap = new Map<number, PageLocation>();
+    for (const obj of chain) {
+      const dir = await this.fetchDirectory(obj.key, obj.dirOffset, obj.dirLen);
+      const src = buildSegmentSource(obj.key, obj.zstdBlocks, dir);
+      applySource(tempSources.length, src, tempPageMap);
+      tempSources.push(src);
+    }
+
+    const pageSize = this.format.db_page_size;
+    const targetPageCount = chain[chain.length - 1].pageCount;
+    const pagesFlat = new Uint8Array(targetPageCount * pageSize);
+    const pageNums = new Uint32Array(targetPageCount);
+    const blockCache = new Map<string, Uint8Array>();
+    for (let p = 1; p <= targetPageCount; p += 1) {
+      pageNums[p - 1] = p;
+      const loc = tempPageMap.get(p);
+      if (!loc) continue;
+      const bk = `${loc.sourceIdx}:${loc.blockIdx}`;
+      let rawBlock = blockCache.get(bk);
+      if (!rawBlock) {
+        const src = tempSources[loc.sourceIdx];
+        const entry = src.directory.blocks[loc.blockIdx];
+        const comp = await this.store.getRange(src.key, entry.file_offset, entry.file_offset + entry.comp_len);
+        rawBlock = this.codec.decodeLtxBlock(comp, entry.comp_len, entry.raw_len, src.zstdBlocks);
+        blockCache.set(bk, rawBlock);
+      }
+      pagesFlat.set(rawBlock.subarray(loc.offsetInBlock, loc.offsetInBlock + pageSize), (p - 1) * pageSize);
+    }
+
+    // Read current head for forward txid + CAS etag.
+    let headEtag: string | null = null;
+    let currentTx = 0;
+    let currentEpoch = 1;
+    try {
+      const out = await this.store.get(HEAD_MANIFEST_KEY);
+      const head = this.codec.validateHeadManifest(TEXT_DECODER.decode(out.data));
+      headEtag = out.meta.etag;
+      currentTx = head.txid;
+      currentEpoch = head.epoch;
+    } catch (e) {
+      if (!(e instanceof BuckliteError && e.code === "ERR_NOT_FOUND")) throw e;
+    }
+    const newTxId = Math.max(currentTx, this.manifest?.txid ?? 0) + 1;
+    const nowMs = Date.now();
+    const snapKey = this.codec.snapshotKey("", newTxId);
+    const encoded = this.codec.encodeLtx(
+      {
+        is_snapshot: true,
+        page_size: pageSize,
+        page_count: targetPageCount,
+        block_pages: this.format.db_block_pages,
+        min_tx: 1,
+        max_tx: newTxId,
+        timestamp_ms: nowMs,
+        compression: this.format.compression,
+      },
+      pageNums,
+      pagesFlat,
+    );
+
+    await this.store.putIfNotExists(snapKey, encoded.bytes);
+
+    const newManifest: HeadManifestDto = {
+      spec_version: 1,
+      epoch: currentEpoch,
+      txid: newTxId,
+      page_size: pageSize,
+      page_count: targetPageCount,
+      writer_id: this.writerId,
+      updated_at: nowMs,
+      snapshot: {
+        txid: newTxId,
+        key: snapKey,
+        dir_offset: encoded.dirOffset,
+        dir_len: encoded.dirLen,
+      },
+      segments: [],
+    };
+    const manifestBytes = TEXT_ENCODER.encode(JSON.stringify(newManifest, null, 2));
+    const putMeta = headEtag
+      ? await this.store.putIfMatch(HEAD_MANIFEST_KEY, manifestBytes, headEtag)
+      : await this.store.putIfNotExists(HEAD_MANIFEST_KEY, manifestBytes);
+
+    const src = buildSegmentSource(snapKey, this.format.compression === "zstd", encoded.directory);
+    const newPageMap = new Map<number, PageLocation>();
+    applySource(0, src, newPageMap);
+    this.manifest = newManifest;
+    this.manifestEtag = putMeta.etag;
+    this.sources = [src];
+    this.pageMap = newPageMap;
+    this.dbPageCount = targetPageCount;
+    this.dirtyPages.clear();
+    this.ramCache.clear();
+    this.hydratedBlocks.clear();
+    for (let b = 0; b < src.directory.blocks.length; b += 1) {
+      this.hydratedBlocks.add(this.blockKey(0, b));
+    }
+
+    return {
+      restoredFromTxId: chosen.txid,
+      newTxId,
+      epoch: currentEpoch,
+      pageCount: targetPageCount,
+    };
   }
 
   private async sweepExpiredDbObjects(

@@ -198,7 +198,7 @@ impl PageDirectory {
         let blocks_bytes = block_count
             .checked_mul(BLOCK_ENTRY_LEN)
             .ok_or_else(|| BuckliteError::corrupt_chunk("block_count overflow"))?;
-        if cursor + blocks_bytes > raw.len() {
+        if blocks_bytes > raw.len().saturating_sub(cursor) {
             return Err(BuckliteError::corrupt_chunk(
                 "truncated page directory block table",
             ));
@@ -225,7 +225,7 @@ impl PageDirectory {
         let pages_bytes = page_count
             .checked_mul(PAGE_ENTRY_LEN)
             .ok_or_else(|| BuckliteError::corrupt_chunk("page_count overflow"))?;
-        if cursor + pages_bytes > raw.len() {
+        if pages_bytes > raw.len().saturating_sub(cursor) {
             return Err(BuckliteError::corrupt_chunk(
                 "truncated page directory page table",
             ));
@@ -511,7 +511,9 @@ pub fn decode_dir_and_trailer(
             trailer.dir_len
         )));
     }
-    let expected_total = trailer.dir_len as usize + LTX_TRAILER_LEN;
+    let expected_total = (trailer.dir_len as usize)
+        .checked_add(LTX_TRAILER_LEN)
+        .ok_or_else(|| BuckliteError::corrupt_chunk("LTX dir_len overflow"))?;
     if slice.len() != expected_total {
         return Err(BuckliteError::corrupt_chunk(format!(
             "LTX dir+trailer slice length mismatch: expected {expected_total}, got {}",
@@ -572,10 +574,18 @@ pub fn decode_ltx_full(bytes: &[u8]) -> Result<DecodedLtx> {
     let trailer = decode_ltx_trailer(bytes)?;
 
     let dir_start = trailer.dir_offset as usize;
+    if dir_start < LTX_HEADER_LEN {
+        return Err(BuckliteError::corrupt_chunk(
+            "LTX dir_offset overlaps header",
+        ));
+    }
     let dir_end = dir_start
         .checked_add(trailer.dir_len as usize)
         .ok_or_else(|| BuckliteError::corrupt_chunk("LTX dir_offset + dir_len overflow"))?;
-    if dir_end + LTX_TRAILER_LEN != bytes.len() {
+    let total_expected = dir_end
+        .checked_add(LTX_TRAILER_LEN)
+        .ok_or_else(|| BuckliteError::corrupt_chunk("LTX trailer offset overflow"))?;
+    if total_expected != bytes.len() {
         return Err(BuckliteError::corrupt_chunk(
             "LTX directory does not end directly before trailer",
         ));

@@ -27,10 +27,13 @@ from .sync_api import (
 )
 from .types import (
     BucketFormat,
+    EncryptionConfig,
     ExecuteResult,
     FileStat,
     GcResult,
     HydrationStatus,
+    RestorePoint,
+    RestoreResult,
     SyncResult,
 )
 
@@ -46,11 +49,14 @@ __all__ = [
     "BuckliteConnection",
     "BuckliteCursor",
     "BuckliteError",
+    "EncryptionConfig",
     "ExecuteResult",
     "FileStat",
     "GcResult",
     "HydrationStatus",
     "ReadStream",
+    "RestorePoint",
+    "RestoreResult",
     "SyncResult",
     "Vault",
     "VaultDB",

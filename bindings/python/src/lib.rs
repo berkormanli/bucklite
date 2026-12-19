@@ -1,7 +1,8 @@
 use bucklite::{
-    BuckliteError, Compression, ErrorCode, FileKind, FileStat, GcOptions, HydrationMode,
-    MemoryStore, ObjectStore, S3Credentials, SqlValue, SyncMode, Vault, VaultConfig,
-    VfsConflictPolicy, VfsReadStream, VfsWriteStream, WriteOptions, open_vault,
+    BuckliteError, Compression, DurabilityMode, EncryptionAlgorithm, EncryptionKey, ErrorCode,
+    FileKind, FileStat, GcOptions, HydrationMode, MemoryStore, ObjectStore, RestoreTarget,
+    S3Credentials, SqlValue, SyncMode, Vault, VaultConfig, VfsConflictPolicy, VfsReadStream,
+    VfsWriteStream, WriteOptions, open_vault,
 };
 use futures::StreamExt;
 use parking_lot::Mutex;
@@ -63,6 +64,16 @@ fn parse_sync_mode(s: Option<&str>) -> PyResult<SyncMode> {
         "single_writer" => Ok(SyncMode::SingleWriter),
         "multi_writer" => Ok(SyncMode::MultiWriter),
         other => Err(invalid_input(format!("invalid sync_mode: {other:?}"))),
+    }
+}
+
+fn parse_durability(s: Option<&str>) -> PyResult<DurabilityMode> {
+    match s.unwrap_or("manual") {
+        "manual" => Ok(DurabilityMode::Manual),
+        "sync_on_commit" => Ok(DurabilityMode::SyncOnCommit),
+        other => Err(invalid_input(format!(
+            "invalid durability: {other:?} (expected 'manual' or 'sync_on_commit')"
+        ))),
     }
 }
 
@@ -344,6 +355,20 @@ impl NativeVault {
                 SyncMode::MultiWriter => "multi_writer",
             },
         )?;
+        match &f.encryption {
+            Some(enc) => {
+                let ed = PyDict::new(py);
+                ed.set_item(
+                    "algorithm",
+                    match enc.algorithm {
+                        EncryptionAlgorithm::Aes256GcmBke1 => "aes256_gcm_bke1",
+                    },
+                )?;
+                ed.set_item("key_id", enc.key_id.clone())?;
+                dict.set_item("encryption", ed)?;
+            }
+            None => dict.set_item("encryption", py.None())?,
+        }
         Ok(dict.into_any().unbind())
     }
 
@@ -375,6 +400,55 @@ impl NativeVault {
         dict.set_item("pulled_tx_count", r.pulled_tx_count)?;
         dict.set_item("current_tx_id", r.current_txid)?;
         dict.set_item("merged_peer_nodes", r.merged_peer_nodes)?;
+        Ok(dict.into_any().unbind())
+    }
+
+    pub fn list_restore_points(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let rt = Arc::clone(&self.rt);
+        let vault = Arc::clone(&self.inner);
+        let points = py
+            .detach(move || rt.block_on(vault.list_restore_points()))
+            .map_err(to_py_err)?;
+        let list = PyList::empty(py);
+        for p in points {
+            let d = PyDict::new(py);
+            d.set_item("txid", p.txid)?;
+            d.set_item("min_tx", p.min_tx)?;
+            d.set_item("timestamp_ms", p.timestamp_ms)?;
+            d.set_item("is_snapshot", p.is_snapshot)?;
+            d.set_item("page_count", p.page_count)?;
+            d.set_item("key", p.key)?;
+            list.append(d)?;
+        }
+        Ok(list.into_any().unbind())
+    }
+
+    #[pyo3(signature = (txid=None, timestamp_ms=None))]
+    pub fn restore(
+        &self,
+        py: Python<'_>,
+        txid: Option<u64>,
+        timestamp_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        let target = match (txid, timestamp_ms) {
+            (Some(t), None) => RestoreTarget::TxId(t),
+            (None, Some(ts)) => RestoreTarget::TimestampMs(ts),
+            _ => {
+                return Err(invalid_input(
+                    "restore requires exactly one of txid or timestamp_ms",
+                ));
+            }
+        };
+        let rt = Arc::clone(&self.rt);
+        let vault = Arc::clone(&self.inner);
+        let r = py
+            .detach(move || rt.block_on(vault.restore(target)))
+            .map_err(to_py_err)?;
+        let dict = PyDict::new(py);
+        dict.set_item("restored_from_txid", r.restored_from_txid)?;
+        dict.set_item("new_txid", r.new_txid)?;
+        dict.set_item("epoch", r.epoch)?;
+        dict.set_item("page_count", r.page_count)?;
         Ok(dict.into_any().unbind())
     }
 
@@ -672,6 +746,9 @@ impl NativeVault {
     session_token=None,
     sync_mode=None,
     hydration=None,
+    durability=None,
+    encryption_key=None,
+    encryption_key_id=None,
     local_cache_dir=None,
     max_cache_bytes=None,
     read_only=false,
@@ -694,6 +771,9 @@ pub fn open_native_vault(
     session_token: Option<String>,
     sync_mode: Option<String>,
     hydration: Option<String>,
+    durability: Option<String>,
+    encryption_key: Option<String>,
+    encryption_key_id: Option<String>,
     local_cache_dir: Option<String>,
     max_cache_bytes: Option<usize>,
     read_only: bool,
@@ -714,7 +794,7 @@ pub fn open_native_vault(
             VaultConfig::with_store_prefix(store, prefix)
         }
     } else {
-        VaultConfig::s3(bucket)
+        VaultConfig::from_uri(bucket).map_err(to_py_err)?
     };
 
     if let Some(ep) = endpoint {
@@ -733,9 +813,18 @@ pub fn open_native_vault(
     cfg = cfg
         .sync_mode(parse_sync_mode(sync_mode.as_deref())?)
         .hydration(parse_hydration(hydration.as_deref())?)
+        .durability(parse_durability(durability.as_deref())?)
         .compression(parse_compression(compression.as_deref())?)
         .vfs_conflict_policy(parse_vfs_conflict_policy(vfs_conflict_policy.as_deref())?)
         .read_only(read_only);
+
+    if let Some(raw_key) = encryption_key {
+        let key = EncryptionKey::parse(&raw_key).map_err(to_py_err)?;
+        cfg = cfg.encryption_key(key);
+    }
+    if let Some(key_id) = encryption_key_id {
+        cfg = cfg.encryption_key_id(key_id);
+    }
 
     if let Some(dir) = local_cache_dir {
         cfg = cfg.local_cache_dir(dir);

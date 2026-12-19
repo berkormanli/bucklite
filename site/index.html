@@ -87,7 +87,7 @@
             S3 is your disk.<br>SQLite is your index.
           </h1>
           <p class="hero-lead">
-            <strong>Bucklite</strong> turns any S3 or Cloudflare R2 bucket into an app-level virtual filesystem and incrementally synced SQLite database. One Rust core, five language SDKs.
+            <strong>Bucklite</strong> turns any S3, Cloudflare R2 bucket, or plain local directory (<code>file://</code>) into an app-level virtual filesystem and incrementally synced SQLite database—with optional client-side <code>BKE1</code> encryption and point-in-time restore. One Rust core, five language SDKs.
           </p>
           <div class="hero-cta">
             <a class="btn btn-primary" href="docs.html">How to Use →</a>
@@ -100,7 +100,7 @@
         <aside id="architecture" class="blueprint-card" aria-label="Interactive architecture diagram">
           <div class="bp-header">
             <span>Architecture Blueprint</span>
-            <span>S3 / R2 · BKC1 · LTX / CHG</span>
+            <span>S3 / R2 / file:// · BKC1 · BKE1 · LTX / CHG</span>
           </div>
           <div class="bp-modes" role="group" aria-label="Select data flow">
             <button type="button" class="bp-mode-btn" data-arch-mode="write" aria-pressed="true">1. File Write</button>
@@ -123,7 +123,7 @@
               <div class="bp-arrow" aria-hidden="true">→</div>
               <div class="bp-node is-active" data-arch-node="s3">
                 <span class="bp-node-kicker">Object Store</span>
-                <span class="bp-node-title">S3 / R2 Bucket</span>
+                <span class="bp-node-title">S3 / R2 / Local Dir</span>
                 <span class="bp-node-sub">chunks/fs/ · db/ltx/ · manifests/</span>
               </div>
             </div>
@@ -200,6 +200,24 @@
             </p>
             <div class="feature-api">Rust → Python → Node / Bun → Cloudflare Worker → Go → Python</div>
           </article>
+
+          <article class="feature-cell">
+            <span class="feature-label">Encryption &amp; Self-Hosting</span>
+            <h3>Client-Side <code>BKE1</code> &amp; Local Dir Store</h3>
+            <p>
+              Encrypt every object (except plaintext <code>format.json</code>) and local disk cache entry with seekable framed AES-256-GCM using per-object BLAKE3-derived subkeys while preserving O(1) HTTP <code>Range</code> decryption. Or pass <code>file:///path</code> to self-host without S3 using atomic writes and <code>.bucklite-cas.lock</code>.
+            </p>
+            <div class="feature-api">encryptionKey · encryptionKeyId · LocalDirStore · file://</div>
+          </article>
+
+          <article class="feature-cell">
+            <span class="feature-label">Durability &amp; Recovery</span>
+            <h3>Sync-on-Commit &amp; Point-in-Time Restore</h3>
+            <p>
+              Choose <code>durability: "manual"</code> (default, local until <code>sync()</code>) or <code>"sync_on_commit"</code> to flush on every autocommit write and transaction <code>COMMIT</code>. In Mode A, roll both SQLite tables and VFS files back via immutable forward snapshots.
+            </p>
+            <div class="feature-api">durability · listRestorePoints() · restore({ txid | timestampMs })</div>
+          </article>
         </div>
       </div>
     </section>
@@ -235,9 +253,11 @@
                   <pre><code><span class="tok-kw">import</span> { openVault } <span class="tok-kw">from</span> <span class="tok-str">"bucklite"</span>;
 
 <span class="tok-kw">const</span> vault = <span class="tok-kw">await</span> <span class="tok-fn">openVault</span>({
-  bucket: <span class="tok-str">"s3://my-bucket/app-data"</span>,
+  bucket: <span class="tok-str">"s3://my-bucket/app-data"</span>, <span class="tok-cm">// or "file:///var/lib/bucklite" or R2Bucket</span>
   syncMode: <span class="tok-str">"single_writer"</span>,
+  durability: <span class="tok-str">"sync_on_commit"</span>,      <span class="tok-cm">// or "manual" (default)</span>
   hydration: <span class="tok-str">"background"</span>,
+  encryptionKey: process.env.BUCKLITE_KEY, <span class="tok-cm">// optional 64-hex / 44-b64 BKE1 key</span>
   localCacheDir: <span class="tok-str">"./.bucklite-cache"</span>,
 });
 
@@ -295,12 +315,13 @@
                   <pre><code><span class="tok-kw">let</span> vault = bucklite::<span class="tok-fn">open_vault</span>(
     VaultConfig::<span class="tok-fn">s3</span>(<span class="tok-str">"s3://my-bucket/app"</span>)
         .<span class="tok-fn">sync_mode</span>(SyncMode::SingleWriter)
-        .<span class="tok-fn">hydration</span>(Hydration::Background),
+        .<span class="tok-fn">hydration</span>(HydrationMode::Background),
 ).<span class="tok-kw">await</span>?;
 
-vault.<span class="tok-fn">fs</span>().<span class="tok-fn">write_file</span>(<span class="tok-str">"/hello.txt"</span>, b<span class="tok-str">"hello world"</span>).<span class="tok-kw">await</span>?;
-<span class="tok-kw">let</span> rows = vault.<span class="tok-fn">db</span>().<span class="tok-fn">query</span>(<span class="tok-str">"SELECT * FROM _vfs_nodes"</span>, ()).<span class="tok-kw">await</span>?;
-vault.<span class="tok-fn">sync</span>().<span class="tok-kw">await</span>?;</code></pre>
+vault.<span class="tok-fn">fs</span>().<span class="tok-fn">write_file</span>(<span class="tok-str">"/hello.txt"</span>, b<span class="tok-str">"hello world"</span>, WriteOptions::<span class="tok-fn">default</span>()).<span class="tok-kw">await</span>?;
+<span class="tok-kw">let</span> rows = vault.<span class="tok-fn">db</span>().<span class="tok-fn">query</span>(<span class="tok-str">"SELECT * FROM _vfs_nodes"</span>, <span class="tok-kw">vec!</span>[]).<span class="tok-kw">await</span>?;
+vault.<span class="tok-fn">sync</span>().<span class="tok-kw">await</span>?;
+vault.<span class="tok-fn">close</span>();</code></pre>
                 </div>
               </div>
             </div>
@@ -431,16 +452,26 @@ err = vault.<span class="tok-fn">Sync</span>(ctx)</code></pre>
         </div>
 
         <div tabindex="0" role="region" aria-labelledby="sync-cap" class="table-wrapper">
-          <table style="--label-2:'Mode A: Single-Writer (LTX)';--label-3:'Mode B: Multi-Writer (CRDT/HLC)'">
+          <table style="--label-2:'Mode A: Single-Writer (LTX)';--label-3:'Mode B: Multi-Writer (CRDT/HLC, Experimental)'">
             <caption id="sync-cap">Sync Mode Comparison — Mode A vs Mode B</caption>
             <thead>
               <tr>
                 <th>Property</th>
                 <th>Mode A: Single-Writer (LTX)</th>
-                <th>Mode B: Multi-Writer (CRDT / HLC)</th>
+                <th>Mode B: Multi-Writer (CRDT / HLC, Experimental)</th>
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <th>Status</th>
+                <td><strong>Beta</strong></td>
+                <td><strong>Experimental</strong> (no schema-evolution sync or <code>.chg</code> compaction)</td>
+              </tr>
+              <tr>
+                <th>Point-in-Time Restore</th>
+                <td>Supported (<code>listRestorePoints</code> / <code>restore</code>)</td>
+                <td>Not yet supported</td>
+              </tr>
               <tr>
                 <th>Coordination</th>
                 <td>CAS conditional PUT on <code>manifests/head.json</code> (<code>If-Match</code>)</td>
@@ -493,6 +524,8 @@ err = vault.<span class="tok-fn">Sync</span>(ctx)</code></pre>
           </div>
           <pre><code><span class="tok-prompt">$ </span>pnpm minio:up
 <span class="tok-prompt">$ </span>pnpm test:minio
+<span class="tok-prompt">$ </span>pnpm test:minio:crash
+<span class="tok-prompt">$ </span>pnpm test:minio:bun
 <span class="tok-prompt">$ </span>pnpm test:conformance
 <span class="tok-prompt">$ </span>pnpm minio:down</code></pre>
         </div>
@@ -511,6 +544,7 @@ err = vault.<span class="tok-fn">Sync</span>(ctx)</code></pre>
         <a href="docs.html">How to Use</a>
         <a href="docs.html#config">Configuration</a>
         <a href="docs.html#errors">Error Codes</a>
+        <a href="https://github.com/berkormanli/bucklite/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
         <a href="https://github.com/berkormanli/bucklite" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a href="https://github.com/berkormanli/bucklite/tree/main/branding-pack" target="_blank" rel="noopener noreferrer">Brand Pack</a>
       </nav>

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! App-level POSIX-like Virtual Filesystem backed by SQLite metadata (`_vfs_nodes`, `_vfs_chunks`)
 //! and immutable content-addressed `.chk` objects in S3/R2.
 

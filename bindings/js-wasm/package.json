@@ -3,6 +3,18 @@
   "version": "0.1.0",
   "description": "WASM wire codecs + wa-sqlite hybrid pager + Cloudflare R2 bridge for Bucklite",
   "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/berkormanli/bucklite.git",
+    "directory": "bindings/js-wasm"
+  },
+  "homepage": "https://github.com/berkormanli/bucklite#readme",
+  "bugs": {
+    "url": "https://github.com/berkormanli/bucklite/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "exports": {
     ".": {

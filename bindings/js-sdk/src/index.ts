@@ -1,4 +1,4 @@
-import { isR2BucketLike } from "@bucklite/wasm";
+import { EncryptedObjectStore, isR2BucketLike } from "@bucklite/wasm";
 import { nativeMemoryHelpers, openNativeVault } from "./native.js";
 import { openVault as openWasm } from "./wasm.js";
 import type { Vault, VaultConfig } from "./types.js";
@@ -9,6 +9,8 @@ export {
   type BucketCredentials,
   type BucketFormat,
   type Compression,
+  type DurabilityMode,
+  type EncryptionConfig,
   type ErrorCode,
   type ExecuteResult,
   type FileStat,
@@ -16,6 +18,9 @@ export {
   type GcResult,
   type HydrationMode,
   type R2BucketLike,
+  type RestorePoint,
+  type RestoreResult,
+  type RestoreTarget,
   type SqlParam,
   type SyncMode,
   type SyncResult,
@@ -28,7 +33,7 @@ export {
   type WriteOptions,
 } from "./types.js";
 
-export { nativeMemoryHelpers };
+export { EncryptedObjectStore, nativeMemoryHelpers };
 
 /**
  * Opens a Bucklite vault, automatically selecting `@bucklite/wasm` for R2Bucket

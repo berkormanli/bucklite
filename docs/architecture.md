@@ -41,10 +41,10 @@ flowchart TB
 
 | Crate | Responsibility | Key Dependencies |
 | :--- | :--- | :--- |
-| **`bucklite-core`** | Pure, `no_std`-friendly / WASM-compatible logic: `.chk` / `.ltx` / `.chg` binary encoders & decoders, BLAKE3 hashing, zstd compression, Page Directory index, HLC clock, LWW CRDT merge engine, manifest types. | `blake3`, `zstd` (or `ruzstd` for WASM), `serde`, `ciborium`, `crc32c`, `uuid` |
-| **`bucklite-storage`** | Async `ObjectStore` abstraction with conditional writes (`If-Match` / `If-None-Match`) and HTTP `Range` GETs. Implementations: S3/R2 (`object_store`), Cloudflare R2 JS bridge (WASM), Local FS cache, In-Memory mock. | `object_store`, `tokio` (native), `bytes` |
-| **`bucklite-sqlite`** | Custom `sqlite3_vfs` implementation (hybrid local + on-demand pager), WAL frame extractor -> LTX segment builder, Mode B `_sync_oplog` trigger generator & merger, loadable SQLite extension entrypoints. | `rusqlite` / `libsqlite3-sys`, `bucklite-core`, `bucklite-storage` |
-| **`bucklite-fs`** | High-level App-Level VFS over `_vfs_nodes` and `_vfs_chunks`: path resolution, streaming read/write, range reads, atomic rename/move, soft deletes, chunk deduplication. | `bucklite-core`, `bucklite-storage`, `bucklite-sqlite` |
+| **`bucklite-core`** | Pure, `#![forbid(unsafe_code)]`, WASM-compatible logic: `.chk` / `.ltx` / `.chg` / `BKE1` binary encoders & decoders, `AES-256-GCM` seekable framed encryption, BLAKE3 hashing, zstd compression, Page Directory index, HLC clock, LWW CRDT merge engine, manifest types. | `blake3`, `aes-gcm`, `zeroize`, `zstd` (or `ruzstd` for WASM), `serde`, `ciborium`, `crc32c`, `uuid` |
+| **`bucklite-storage`** | `#![forbid(unsafe_code)]` async `ObjectStore` abstraction with conditional writes (`If-Match` / `If-None-Match`) and HTTP `Range` GETs. Implementations: `S3Store` (`object_store`), `LocalDirStore` (`file://` with `.bucklite-cas.lock`), `EncryptedStore` (`BKE1`), Cloudflare R2 JS bridge (WASM), `DiskCacheStore` (optional encryption), `MemoryStore`. | `object_store`, `tokio` (native), `bytes` |
+| **`bucklite-sqlite`** | Custom `sqlite3_vfs` implementation (hybrid local + on-demand pager), WAL frame extractor -> LTX segment builder, durability modes (`Manual` / `SyncOnCommit`), Mode A PITR restore, experimental Mode B `_sync_oplog` trigger generator & merger. | `rusqlite` / `libsqlite3-sys`, `bucklite-core`, `bucklite-storage` |
+| **`bucklite-fs`** | `#![forbid(unsafe_code)]` high-level App-Level VFS over `_vfs_nodes` and `_vfs_chunks`: path resolution, streaming read/write, range reads, atomic rename/move, soft deletes, chunk deduplication. | `bucklite-core`, `bucklite-storage`, `bucklite-sqlite` |
 | **`bucklite-ffi`** | Stable C-ABI surface (`cbindgen`) exposing opaque handles and async-bridged calls for Go (`cgo`) and other FFI consumers. | `bucklite-fs`, `bucklite-sqlite` |
 
 ---
@@ -91,9 +91,14 @@ When `bucklite-sqlite` opens a database in **Mode A**:
 * **Mode A (Single-Writer):**
   * **Push:** Collect dirty pages since `last_synced_txid`, encode `.ltx` segment, upload to `db/ltx/`, CAS-update `manifests/head.json` with `If-Match`.
   * **Pull:** `GET manifests/head.json` (with `If-None-Match` for cheap 304 checks). If `remote.txid > local.txid`, fetch new segment directories, invalidate affected pages in local cache (or apply directly to local DB file), and update page map.
-* **Mode B (Multi-Writer):**
+* **Mode B (Multi-Writer — Experimental):**
   * **Push:** Drain local `_sync_oplog`, encode `.chg` batch, upload to `db/changes/<node_id>/`, update `manifests/nodes/<node_id>.json`.
   * **Pull:** List `manifests/nodes/*.json`, fetch unseen peer `.chg` files, and apply cell-level LWW updates inside a single local SQLite transaction.
+
+### 3.5 Client-Side Encryption (`BKE1`) & Point-in-Time Restore
+
+* **`BKE1` framed AEAD:** Every object except plaintext `format.json` (plus optional `DiskCacheStore` blobs) is encrypted in independent 64 KiB `AES-256-GCM` frames with a 44-byte header and per-object BLAKE3-keyed subkey derived from `salt || 0x00 || object_key`. `get_range` maps plaintext spans to the minimal overlapping encrypted frames for O(1) range reads.
+* **Forward PITR (`restore`):** `list_restore_points()` discovers intact snapshot/segment chains in `db/snapshots/` and `db/ltx/`. `restore(target)` materializes pages at the historical `txid` or `timestamp_ms` and writes a new forward `.snap` at `head.txid + 1` via CAS so concurrent readers never see rewritten history.
 
 ---
 

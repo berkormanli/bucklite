@@ -31,9 +31,40 @@ pub enum Compression {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncMode {
+    /// Single-writer LTX replication with CAS fencing (`If-Match` on `manifests/head.json`).
     #[default]
     SingleWriter,
+    /// **Experimental:** lock-free multi-writer CRDT/HLC logical change-set replication.
+    /// Does not yet support schema-evolution synchronization or `.chg` compaction.
     MultiWriter,
+}
+
+/// Write durability mode controlling when local SQLite commits are synced to object storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DurabilityMode {
+    /// Default: commits stay in the local pager/oplog until `sync()` is called (or `auto_sync_interval_ms` ticks).
+    #[default]
+    Manual,
+    /// Calls `sync()` automatically after every write statement, batch, or transaction commits.
+    /// Eliminates the local uncommitted loss window at the cost of an object-store round trip per commit.
+    SyncOnCommit,
+}
+
+/// Supported client-side encryption schemes recorded in `format.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EncryptionAlgorithm {
+    /// Seekable framed AES-256-GCM (`BKE1`) with per-object BLAKE3-derived subkeys.
+    Aes256GcmBke1,
+}
+
+/// Client-side encryption metadata stored in plaintext `format.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncryptionConfig {
+    pub algorithm: EncryptionAlgorithm,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
 }
 
 /// Conflict resolution policy for concurrent VFS path collisions in Mode B (`multi_writer`).
@@ -65,6 +96,8 @@ pub struct BucketFormat {
     pub db_block_pages: u32,
     pub compression: Compression,
     pub sync_mode: SyncMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<EncryptionConfig>,
 }
 
 impl Default for BucketFormat {
@@ -77,6 +110,7 @@ impl Default for BucketFormat {
             db_block_pages: DEFAULT_DB_BLOCK_PAGES,
             compression: Compression::Zstd,
             sync_mode: SyncMode::SingleWriter,
+            encryption: None,
         }
     }
 }

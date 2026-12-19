@@ -4,9 +4,9 @@
 //! structured error codes/messages in thread-local storage.
 
 use bucklite::{
-    Compression, ErrorCode, GcOptions, HydrationMode, MemoryStore, ObjectStore, S3Credentials,
-    SqlValue, SyncMode, Vault, VaultConfig, VfsConflictPolicy, VfsReadStream, VfsWriteStream,
-    WriteOptions, open_vault,
+    Compression, DurabilityMode, EncryptionKey, ErrorCode, GcOptions, HydrationMode, MemoryStore,
+    ObjectStore, RestoreTarget, S3Credentials, SqlValue, SyncMode, Vault, VaultConfig,
+    VfsConflictPolicy, VfsReadStream, VfsWriteStream, WriteOptions, open_vault,
 };
 use futures::StreamExt;
 use parking_lot::Mutex;
@@ -285,6 +285,12 @@ struct FfiVaultConfig {
     #[serde(default)]
     hydration: Option<String>,
     #[serde(default)]
+    durability: Option<String>,
+    #[serde(default)]
+    encryption_key: Option<String>,
+    #[serde(default)]
+    encryption_key_id: Option<String>,
+    #[serde(default)]
     local_cache_dir: Option<String>,
     #[serde(default)]
     max_cache_bytes: Option<usize>,
@@ -412,6 +418,46 @@ fn parse_sync_mode(s: Option<&str>) -> Result<SyncMode, ()> {
             Err(())
         }
     }
+}
+
+#[derive(Debug, Serialize)]
+struct FfiRestorePoint {
+    txid: u64,
+    min_tx: u64,
+    timestamp_ms: u64,
+    is_snapshot: bool,
+    page_count: u32,
+    key: String,
+}
+
+#[derive(Debug, Serialize)]
+struct FfiRestoreResult {
+    restored_from_txid: u64,
+    new_txid: u64,
+    epoch: u32,
+    page_count: u32,
+}
+
+fn parse_durability(s: Option<&str>) -> Result<DurabilityMode, ()> {
+    match s.unwrap_or("manual") {
+        "manual" => Ok(DurabilityMode::Manual),
+        "sync_on_commit" => Ok(DurabilityMode::SyncOnCommit),
+        other => {
+            set_last_error(
+                ErrorCode::InvalidInput,
+                format!("invalid durability: {other:?} (expected 'manual' or 'sync_on_commit')"),
+            );
+            Err(())
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct FfiRestoreTarget {
+    #[serde(default)]
+    txid: Option<u64>,
+    #[serde(default)]
+    timestamp_ms: Option<u64>,
 }
 
 fn parse_hydration(s: Option<&str>) -> Result<HydrationMode, ()> {
@@ -595,7 +641,13 @@ pub unsafe extern "C" fn bucklite_vault_open(
                 VaultConfig::with_store_prefix(store, prefix)
             }
         } else {
-            VaultConfig::s3(cfg_in.bucket)
+            match VaultConfig::from_uri(cfg_in.bucket) {
+                Ok(c) => c,
+                Err(e) => {
+                    set_last_error(e.code(), e.to_string());
+                    return ptr::null_mut();
+                }
+            }
         };
 
         if let Some(ep) = cfg_in.endpoint {
@@ -617,6 +669,9 @@ pub unsafe extern "C" fn bucklite_vault_open(
         let Ok(hydration) = parse_hydration(cfg_in.hydration.as_deref()) else {
             return ptr::null_mut();
         };
+        let Ok(durability) = parse_durability(cfg_in.durability.as_deref()) else {
+            return ptr::null_mut();
+        };
         let Ok(compression) = parse_compression(cfg_in.compression.as_deref()) else {
             return ptr::null_mut();
         };
@@ -627,8 +682,23 @@ pub unsafe extern "C" fn bucklite_vault_open(
         cfg = cfg
             .sync_mode(sync_mode)
             .hydration(hydration)
+            .durability(durability)
             .compression(compression)
             .vfs_conflict_policy(vfs_policy);
+
+        if let Some(raw_key) = cfg_in.encryption_key {
+            let key = match EncryptionKey::parse(&raw_key) {
+                Ok(k) => k,
+                Err(e) => {
+                    set_last_error(e.code(), e.to_string());
+                    return ptr::null_mut();
+                }
+            };
+            cfg = cfg.encryption_key(key);
+        }
+        if let Some(key_id) = cfg_in.encryption_key_id {
+            cfg = cfg.encryption_key_id(key_id);
+        }
 
         if let Some(dir) = cfg_in.local_cache_dir {
             cfg = cfg.local_cache_dir(dir);
@@ -798,6 +868,120 @@ pub unsafe extern "C" fn bucklite_vault_sync_json(handle: *mut BuckliteVaultHand
     }));
     res.unwrap_or_else(|_| {
         set_last_error(ErrorCode::Internal, "panic in bucklite_vault_sync_json");
+        ptr::null_mut()
+    })
+}
+
+/// Lists all reconstructable Mode A point-in-time restore points as JSON.
+///
+/// # Safety
+/// `handle` must be a valid open vault handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bucklite_vault_list_restore_points_json(
+    handle: *mut BuckliteVaultHandle,
+) -> *mut c_char {
+    clear_last_error();
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            set_last_error(
+                ErrorCode::InvalidInput,
+                "null handle passed to list_restore_points_json",
+            );
+            return ptr::null_mut();
+        }
+        // SAFETY: Validated non-null handle above.
+        let h = unsafe { &*handle };
+        match h.rt.block_on(h.vault.list_restore_points()) {
+            Ok(points) => {
+                let dto: Vec<FfiRestorePoint> = points
+                    .into_iter()
+                    .map(|p| FfiRestorePoint {
+                        txid: p.txid,
+                        min_tx: p.min_tx,
+                        timestamp_ms: p.timestamp_ms,
+                        is_snapshot: p.is_snapshot,
+                        page_count: p.page_count,
+                        key: p.key,
+                    })
+                    .collect();
+                json_to_c_string(&dto)
+            }
+            Err(e) => {
+                set_last_error(e.code(), e.to_string());
+                ptr::null_mut()
+            }
+        }
+    }));
+    res.unwrap_or_else(|_| {
+        set_last_error(
+            ErrorCode::Internal,
+            "panic in bucklite_vault_list_restore_points_json",
+        );
+        ptr::null_mut()
+    })
+}
+
+/// Restores a Mode A vault to a historical `txid` or `timestamp_ms` target.
+///
+/// `target_json` must be `{"txid": <u64>}` or `{"timestamp_ms": <u64>}`.
+///
+/// # Safety
+/// `handle` must be a valid open handle. `target_json` must be a valid UTF-8 JSON string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bucklite_vault_restore_json(
+    handle: *mut BuckliteVaultHandle,
+    target_json: *const c_char,
+) -> *mut c_char {
+    clear_last_error();
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            set_last_error(
+                ErrorCode::InvalidInput,
+                "null handle passed to restore_json",
+            );
+            return ptr::null_mut();
+        }
+        let Ok(raw_target) = (unsafe { read_required_cstr(target_json, "target_json") }) else {
+            return ptr::null_mut();
+        };
+        let parsed: FfiRestoreTarget = match serde_json::from_str(raw_target) {
+            Ok(t) => t,
+            Err(e) => {
+                set_last_error(
+                    ErrorCode::InvalidInput,
+                    format!("invalid restore target JSON: {e}"),
+                );
+                return ptr::null_mut();
+            }
+        };
+        let target = match (parsed.txid, parsed.timestamp_ms) {
+            (Some(txid), None) => RestoreTarget::TxId(txid),
+            (None, Some(ts)) => RestoreTarget::TimestampMs(ts),
+            _ => {
+                set_last_error(
+                    ErrorCode::InvalidInput,
+                    "restore target JSON must specify exactly one of 'txid' or 'timestamp_ms'",
+                );
+                return ptr::null_mut();
+            }
+        };
+        // SAFETY: Validated non-null handle above.
+        let h = unsafe { &*handle };
+        match h.rt.block_on(h.vault.restore(target)) {
+            Ok(result) => json_to_c_string(&FfiRestoreResult {
+                restored_from_txid: result.restored_from_txid,
+                new_txid: result.new_txid,
+                epoch: result.epoch,
+                page_count: result.page_count,
+            }),
+            Err(e) => {
+                set_last_error(e.code(), e.to_string());
+                ptr::null_mut()
+            }
+        }
+    }));
+    res.unwrap_or_else(|_| {
+        set_last_error(ErrorCode::Internal, "panic in bucklite_vault_restore_json");
         ptr::null_mut()
     })
 }

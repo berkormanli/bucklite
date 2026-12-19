@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openVault, nativeMemoryHelpers, BuckliteError } from "../dist/index.js";
 import {
   openVault as openWasmVault,
@@ -401,7 +404,142 @@ async function main() {
   await testModeBMultiWriter();
   await testModeBWasmAndInterop();
   await testHardeningEdgeCases();
+  await testProductionHardening();
   console.log(`\nALL MILESTONE 3+4+HARDENING JS TESTS PASSED on ${runtime}!`);
+}
+
+async function testProductionHardening() {
+  console.log("\n--- Testing LocalDir (file://), BKE1 Encryption, SyncOnCommit, and PITR ---");
+  const keyHex = "33".repeat(32);
+  const wrongKeyHex = "44".repeat(32);
+  const dir = mkdtempSync(join(tmpdir(), "bucklite-js-local-"));
+  const fileUri = `file://${dir}`;
+  const marker = new TextEncoder().encode("JS_SECRET_MARKER_123456");
+  const big = new Uint8Array(150 * 1024).fill(0x5a);
+  big.set(marker, 200);
+
+  try {
+    // 1. Native local dir + encryption + sync_on_commit + mid-tx guard + PITR.
+    const w = await openVault({
+      bucket: fileUri,
+      durability: "sync_on_commit",
+      encryptionKey: keyHex,
+      encryptionKeyId: "js-k1",
+      nodeId: "js-hard-w",
+    });
+    assert.equal(w.format.encryption?.algorithm, "aes256_gcm_bke1");
+    assert.equal(w.format.encryption?.key_id, "js-k1");
+
+    await w.db.executeBatch("CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT);");
+    await w.db.execute("INSERT INTO docs (id, body) VALUES (?, ?)", [1, "v1"]);
+    await w.fs.writeFile("/secret.bin", big);
+    const s1 = await w.sync();
+    await new Promise((r) => setTimeout(r, 15));
+
+    await w.db.execute("INSERT INTO docs (id, body) VALUES (?, ?)", [2, "v2"]);
+    await w.fs.writeFile("/note.txt", new TextEncoder().encode("v2-note"));
+    const t2 = Date.now();
+
+    // Missing / wrong key must reject.
+    await assert.rejects(() => openVault({ bucket: fileUri, readOnly: true }));
+    await assert.rejects(() =>
+      openVault({ bucket: fileUri, encryptionKey: wrongKeyHex, readOnly: true }),
+    );
+
+    const r = await openVault({
+      bucket: fileUri,
+      encryptionKey: keyHex,
+      readOnly: true,
+      hydration: "on_demand",
+    });
+    assert.equal((await r.db.query("SELECT id FROM docs ORDER BY id")).length, 2);
+    const slice = await r.fs.readRange("/secret.bin", 200, marker.byteLength);
+    bytesEqual(slice, marker);
+
+    // Mid-transaction write must NOT flush until COMMIT.
+    await w.db.transaction(async (tx) => {
+      await tx.execute("INSERT INTO docs (id, body) VALUES (?, ?)", [3, "in-tx"]);
+      await r.sync();
+      assert.equal((await r.db.query("SELECT id FROM docs")).length, 2);
+    });
+    await r.sync();
+    assert.equal((await r.db.query("SELECT id FROM docs")).length, 3);
+    await r.close();
+
+    // PITR restore by txid.
+    const pts = await w.listRestorePoints();
+    assert.ok(pts.length >= 2);
+    const restored = await w.restore({ txid: s1.currentTxId });
+    assert.equal(restored.restoredFromTxId, s1.currentTxId);
+    assert.deepEqual(await w.db.query("SELECT id, body FROM docs"), [{ id: 1, body: "v1" }]);
+    assert.equal(await w.fs.stat("/note.txt"), null);
+
+    // PITR restore by timestampMs.
+    await w.restore({ timestampMs: t2 });
+    assert.equal((await w.db.query("SELECT id FROM docs")).length, 2);
+    assert.equal(new TextDecoder().decode(await w.fs.readFile("/note.txt")), "v2-note");
+    await w.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 2. WASM encryption + sync_on_commit + PITR.
+  const store = new MemoryObjectStore();
+  const metrics = new MetricsObjectStore(store);
+  const ww = await openWasmVault({
+    bucket: store,
+    durability: "sync_on_commit",
+    encryptionKey: keyHex,
+    encryptionKeyId: "wasm-k1",
+    nodeId: "wasm-hard-w",
+  });
+  await ww.db.executeBatch("CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT);");
+  await ww.db.execute("INSERT INTO docs (id, body) VALUES (?, ?)", [1, "wasm-v1"]);
+  await ww.fs.writeFile("/secret.bin", big);
+  const ws1 = await ww.sync();
+  await ww.db.execute("INSERT INTO docs (id, body) VALUES (?, ?)", [2, "wasm-v2"]);
+
+  // Verify raw stored objects are BKE1-encrypted (except format.json).
+  for (const meta of await store.list("")) {
+    const out = await store.get(meta.key);
+    if (meta.key === "format.json") continue;
+    assert.equal(new TextDecoder().decode(out.data.subarray(0, 4)), "BKE1");
+  }
+
+  await assert.rejects(() => openWasmVault({ bucket: store, readOnly: true }));
+  await assert.rejects(() =>
+    openWasmVault({ bucket: store, encryptionKey: wrongKeyHex, readOnly: true }),
+  );
+
+  const wr = await openWasmVault({
+    bucket: metrics,
+    encryptionKey: keyHex,
+    readOnly: true,
+    hydration: "on_demand",
+  });
+  assert.equal((await wr.db.query("SELECT id FROM docs")).length, 2);
+  metrics.reset();
+  const wSlice = await wr.fs.readRange("/secret.bin", 200, marker.byteLength);
+  bytesEqual(wSlice, marker);
+  assert.ok(metrics.bytesDownloaded < big.byteLength);
+
+  // Mid-transaction check on WASM.
+  await ww.db.transaction(async (tx) => {
+    await tx.execute("INSERT INTO docs (id, body) VALUES (?, ?)", [3, "wasm-tx"]);
+    await wr.sync();
+    assert.equal((await wr.db.query("SELECT id FROM docs")).length, 2);
+  });
+  await wr.sync();
+  assert.equal((await wr.db.query("SELECT id FROM docs")).length, 3);
+  await wr.close();
+
+  const wPts = await ww.listRestorePoints();
+  assert.ok(wPts.length >= 2);
+  await ww.restore({ txid: ws1.currentTxId });
+  assert.deepEqual(await ww.db.query("SELECT id, body FROM docs"), [{ id: 1, body: "wasm-v1" }]);
+  await ww.close();
+
+  console.log("PASS: LocalDir (file://), BKE1 Encryption (Native & WASM), SyncOnCommit, and PITR");
 }
 
 async function testModeBWasmAndInterop() {

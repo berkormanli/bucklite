@@ -3,9 +3,10 @@ use bucklite_ffi::{
     bucklite_memory_reset, bucklite_read_stream_close, bucklite_read_stream_next,
     bucklite_read_stream_open, bucklite_vault_close, bucklite_vault_compact_and_gc_json,
     bucklite_vault_db_enable_multi_writer_table, bucklite_vault_db_execute_batch,
-    bucklite_vault_db_execute_json, bucklite_vault_db_query_json, bucklite_vault_mkdir_json,
-    bucklite_vault_open, bucklite_vault_open_memory, bucklite_vault_read_file,
-    bucklite_vault_read_range, bucklite_vault_readdir_json, bucklite_vault_rename,
+    bucklite_vault_db_execute_json, bucklite_vault_db_query_json,
+    bucklite_vault_list_restore_points_json, bucklite_vault_mkdir_json, bucklite_vault_open,
+    bucklite_vault_open_memory, bucklite_vault_read_file, bucklite_vault_read_range,
+    bucklite_vault_readdir_json, bucklite_vault_rename, bucklite_vault_restore_json,
     bucklite_vault_rmdir, bucklite_vault_stat_json, bucklite_vault_sync, bucklite_vault_sync_json,
     bucklite_vault_unlink, bucklite_vault_write_file, bucklite_vault_write_file_opts,
     bucklite_version, bucklite_write_stream_finish_json, bucklite_write_stream_open,
@@ -274,4 +275,65 @@ fn ffi_mode_b_multi_writer_table() {
         bucklite_vault_close(h);
         assert_eq!(bucklite_memory_reset(uri_c.as_ptr()), 0);
     }
+}
+
+#[test]
+fn ffi_local_dir_encryption_sync_on_commit_and_pitr() {
+    let dir = std::env::temp_dir().join(format!(
+        "bucklite-ffi-pitr-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    unsafe {
+        let uri = format!("file://{}", dir.display());
+        let key = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+        let cfg = CString::new(
+            serde_json::json!({
+                "bucket": uri,
+                "durability": "sync_on_commit",
+                "encryption_key": key,
+                "encryption_key_id": "ffi-k1",
+                "node_id": "ffi-pitr"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let h = bucklite_vault_open(cfg.as_ptr());
+        assert!(!h.is_null());
+
+        let ddl = CString::new("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);").unwrap();
+        assert_eq!(bucklite_vault_db_execute_batch(h, ddl.as_ptr()), 0);
+        let ins1 = CString::new("INSERT INTO notes (id, body) VALUES (1, 'first')").unwrap();
+        assert!(!bucklite_vault_db_execute_json(h, ins1.as_ptr(), ptr::null()).is_null());
+        let s1: Value = serde_json::from_str(&take_cstr(bucklite_vault_sync_json(h))).unwrap();
+        let tx1 = s1["current_tx_id"].as_u64().unwrap();
+
+        let ins2 = CString::new("INSERT INTO notes (id, body) VALUES (2, 'second')").unwrap();
+        assert!(!bucklite_vault_db_execute_json(h, ins2.as_ptr(), ptr::null()).is_null());
+
+        let pts: Value =
+            serde_json::from_str(&take_cstr(bucklite_vault_list_restore_points_json(h))).unwrap();
+        assert!(pts.as_array().unwrap().len() >= 2);
+
+        let target = CString::new(serde_json::json!({ "txid": tx1 }).to_string()).unwrap();
+        let restored: Value =
+            serde_json::from_str(&take_cstr(bucklite_vault_restore_json(h, target.as_ptr())))
+                .unwrap();
+        assert_eq!(restored["restored_from_txid"].as_u64(), Some(tx1));
+
+        let q = CString::new("SELECT COUNT(*) FROM notes").unwrap();
+        let res: Value = serde_json::from_str(&take_cstr(bucklite_vault_db_query_json(
+            h,
+            q.as_ptr(),
+            ptr::null(),
+        )))
+        .unwrap();
+        assert_eq!(res["rows"][0][0].as_i64(), Some(1));
+        bucklite_vault_close(h);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

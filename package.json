@@ -16,7 +16,9 @@
     "test:conformance": "node conformance/run_conformance.mjs",
     "minio:up": "docker compose -f examples/minio-smoke/docker-compose.yml up -d --wait",
     "minio:down": "docker compose -f examples/minio-smoke/docker-compose.yml down -v",
-    "test:minio": "node examples/minio-smoke/test-minio.mjs"
+    "test:minio": "node examples/minio-smoke/test-minio.mjs",
+    "test:minio:crash": "node examples/minio-smoke/test-minio-crash-concurrency.mjs",
+    "test:minio:bun": "bun examples/minio-smoke/test-minio.mjs && bun examples/minio-smoke/test-minio-crash-concurrency.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

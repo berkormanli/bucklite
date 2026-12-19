@@ -28,8 +28,23 @@ Bucklite unifies object storage and relational data:
 | [Architecture](docs/architecture.md) | Crate/package boundaries, read/write pipelines, hybrid local + on-demand pager, Cloudflare Workers design, and GC/compaction. |
 | [API Reference](docs/api-reference.md) | Unified cross-language API contract (`openVault`, `fs`, `db`, `sync`, errors) for TypeScript, Rust, Python, and Go. |
 | [Implementation Roadmap](docs/implementation-roadmap.md) | Phased engineering milestones (M0–M5), completed deliverables, and acceptance criteria. |
-| [Development Guide](docs/development-guide.md) | Toolchain setup (`cargo`, `pnpm`, `napi-rs`, `wasm-pack`, `maturin`, `go`), local S3/R2 dev, and testing workflow. |
+| [Development Guide](docs/development-guide.md) | Toolchain setup (`cargo`, `pnpm`, `napi-rs`, `wasm-bindgen-cli`, `maturin`, `go`), local S3/R2 dev, and testing workflow. |
 | [Conformance Suite](conformance/README.md) | Golden Wire Format v1 vectors and the live 5-runtime cross-language interop suite. |
+| [Changelog](CHANGELOG.md) | Release history and unreleased production-hardening changes. |
+
+---
+
+## Install
+
+| Runtime | Install |
+| :--- | :--- |
+| **Node / Bun / Deno** | `pnpm add bucklite` (includes `@bucklite/wasm` and optional prebuilt `@bucklite/native` binaries for `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`, `linux-x64-musl`, `win32-x64-msvc`) |
+| **Cloudflare Workers** | `pnpm add @bucklite/wasm` (zero S3 signing; uses native `R2Bucket` binding) |
+| **Rust** | `cargo add bucklite` (or path dep `crates/bucklite` until published) |
+| **Python** | `pip install bucklite` (or build locally with `maturin develop --release --manifest-path bindings/python/Cargo.toml`) |
+| **Go** | `go get github.com/berkormanli/bucklite/bindings/go` (requires `libbucklite_ffi` from release artifacts or `cargo build --release -p bucklite-ffi`) |
+
+> **Stability Statement:** Mode A (`single_writer` LTX replication) is **Beta** and recommended for production evaluation with `durability: "sync_on_commit"` when zero uncommitted loss window is required. Mode B (`multi_writer` CRDT/HLC) is **Experimental** — it does not yet support schema-evolution sync or `.chg` compaction.
 
 ---
 
@@ -39,25 +54,52 @@ Bucklite unifies object storage and relational data:
 import { openVault } from "bucklite";
 
 const vault = await openVault({
-  bucket: "s3://my-bucket/app-data", // or Cloudflare R2Bucket binding
-  syncMode: "single_writer",         // "single_writer" | "multi_writer"
+  bucket: "s3://my-bucket/app-data", // or "file:///var/lib/bucklite" or Cloudflare R2Bucket
+  syncMode: "single_writer",         // "single_writer" | "multi_writer" (experimental)
+  durability: "manual",              // "manual" (default) | "sync_on_commit"
   hydration: "background",           // "eager" | "background" | "on_demand"
+  encryptionKey: process.env.BUCKLITE_KEY, // optional 64-hex / 44-b64 BKE1 AES-256-GCM key
   localCacheDir: "./.bucklite-cache",
 });
 
-// 1. App-Level VFS (immutable chunks in S3/R2, metadata in synced SQLite)
+// 1. App-Level VFS (immutable chunks in S3/R2/local dir, metadata in synced SQLite)
 await vault.fs.writeFile("/reports/q4.pdf", pdfBytes);
 const entries = await vault.fs.readdir("/reports");
 
-// 2. Relational SQLite (same DB, synced via S3/R2)
+// 2. Relational SQLite (same DB, synced via S3/R2/local dir)
 await vault.db.execute(
   "INSERT INTO reports (id, path, title) VALUES (?, ?, ?)",
   [id, "/reports/q4.pdf", "Q4 Report"],
 );
 
 await vault.sync();
+
+// 3. Point-in-time restore (Mode A)
+const points = await vault.listRestorePoints();
+// await vault.restore({ txid: points[0].txid });
+// await vault.restore({ timestampMs: Date.now() - 3_600_000 });
+
 await vault.close();
 ```
+
+---
+
+## Durability, Encryption, Local Store & Restore
+
+- **Durability & loss window:** `durability: "manual"` (default) keeps commits local until `sync()` is called (or `autoSyncIntervalMs` fires). If the process crashes before `sync()`, uncommitted local writes are lost. Set `durability: "sync_on_commit"` to flush automatically after every autocommit write, batch, or transaction `COMMIT`.
+- **Client-side encryption at rest (`BKE1`):** Pass a 32-byte key (64-char hex or 44-char base64) via `encryptionKey`. Every object except plaintext `format.json` (and every local disk cache entry) is encrypted with seekable framed `AES-256-GCM` using per-object BLAKE3-derived subkeys, preserving O(1) HTTP `Range` reads.
+- **Self-hosted local directory store:** Pass `file:///abs/path` (or `VaultConfig::local_dir(path)` in Rust) to run Bucklite on a plain directory with atomic temp-file + `sync_data` + `rename` writes and cross-process CAS locking via `.bucklite-cas.lock`.
+- **Point-in-time restore (PITR):** In Mode A, `listRestorePoints()` discovers reconstructable `.snap`/`.ltx` history and `restore(txid | timestampMs)` publishes a new forward snapshot at `head.txid + 1` via CAS so history stays immutable and both SQL rows and VFS files roll back together.
+
+---
+
+## Known Limits
+
+- **Mode B (`multi_writer`) is experimental:** Does not yet support schema-evolution synchronization across nodes, `.chg` compaction, or point-in-time restore.
+- **No automatic key rotation yet:** `BKE1` supports a single master key per vault with optional `key_id` metadata; rotating keys requires re-writing objects to a new vault prefix.
+- **Unsafe code scope:** `bucklite-core`, `bucklite-storage`, `bucklite-fs`, and `bucklite` enforce `#![forbid(unsafe_code)]`. `unsafe` is confined to `bucklite-ffi` (C ABI) and `bucklite-sqlite/src/vfs.rs` (`sqlite3_vfs`), verified with AddressSanitizer in CI.
+- **Miri coverage:** Pure-Rust `bucklite-core` modules (`crypto`, `format`, `hlc`, `keys`, `lru`, `manifest`) run under Miri; `zstd-sys` (C FFI) and `half` (aarch64 inline asm in `ciborium`) are excluded from Miri.
+- **Single-writer throughput:** Mode A `sync_on_commit` performs an object-store round trip on every commit; batch writes inside transactions or use `manual` + `autoSyncIntervalMs` for high write throughput.
 
 ---
 
@@ -91,9 +133,11 @@ await vault.close();
 Run Bucklite end-to-end against a real local MinIO S3 server (Docker Compose required):
 
 ```bash
-pnpm minio:up     # Starts MinIO (:9000 API, :9001 Console) and creates bucket "bucklite-dev"
-pnpm test:minio   # Runs Mode A write/sync, on-demand range read, CAS fencing, GC, and Mode B tests
-pnpm minio:down   # Stops MinIO and removes temporary volumes
+pnpm minio:up          # Starts MinIO (:9000 API, :9001 Console) and creates bucket "bucklite-dev"
+pnpm test:minio        # Runs Mode A write/sync, on-demand range read, CAS fencing, GC, and Mode B tests
+pnpm test:minio:crash  # Runs 5-writer CAS race, manual vs sync_on_commit crash, BKE1 encryption, and PITR tests
+pnpm test:minio:bun    # Runs both MinIO suites under Bun
+pnpm minio:down        # Stops MinIO and removes temporary volumes
 ```
 
 See [`examples/minio-smoke/README.md`](examples/minio-smoke/README.md) for environment variables and `bucklite-cli` commands against MinIO.
@@ -135,3 +179,9 @@ pnpm test:conformance
 | <picture><source media="(prefers-color-scheme: dark)" srcset="branding-pack/symbol/svg/bucklite-symbol-color-dark.svg"><source media="(prefers-color-scheme: light)" srcset="branding-pack/symbol/svg/bucklite-symbol-color.svg"><img alt="Bucklite symbol" src="branding-pack/symbol/svg/bucklite-symbol-color.svg" width="56"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="branding-pack/lockup/svg/bucklite-lockup-color-dark.svg"><source media="(prefers-color-scheme: light)" srcset="branding-pack/lockup/svg/bucklite-lockup-color.svg"><img alt="Bucklite lockup" src="branding-pack/lockup/svg/bucklite-lockup-color.svg" width="200"></picture> |
 
 All SVG/PNG variants (colour, dark mode, mono cobalt, black, reversed white), the web/PWA [`favicon-pack/`](branding-pack/favicon-pack/), and GitHub Social Preview cards in [`social/`](branding-pack/social/) are documented in [`branding-pack/README.md`](branding-pack/README.md).
+
+---
+
+## License
+
+Dual-licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option. See [CHANGELOG.md](CHANGELOG.md) for release notes.

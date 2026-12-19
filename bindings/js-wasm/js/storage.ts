@@ -1,3 +1,4 @@
+import type { Bke1HeaderDto, CodecBindings } from "./codec.js";
 import { BuckliteError } from "./errors.js";
 
 export interface ObjectMeta {
@@ -482,6 +483,111 @@ export class MetricsObjectStore implements WasmObjectStore {
 
   async list(prefix: string): Promise<ObjectMeta[]> {
     this.listCount += 1;
+    return this.inner.list(prefix);
+  }
+}
+
+/**
+ * Transparent BKE1 AES-256-GCM encryption wrapper for `WasmObjectStore`.
+ * Keeps `format.json` plaintext so clients can detect encryption settings and
+ * fail clearly on missing/mismatched keys. Supports O(1) encrypted `getRange`.
+ */
+export class EncryptedObjectStore implements WasmObjectStore {
+  private readonly headers = new Map<string, Bke1HeaderDto>();
+
+  constructor(
+    private readonly inner: WasmObjectStore,
+    private readonly codec: CodecBindings,
+    private readonly masterKey: string,
+  ) {}
+
+  private isPlaintextKey(key: string): boolean {
+    return key === "format.json";
+  }
+
+  private async getHeader(key: string): Promise<Bke1HeaderDto> {
+    const cached = this.headers.get(key);
+    if (cached) return cached;
+    const raw = await this.inner.getRange(key, 0, this.codec.bke1HeaderLen());
+    const hdr = this.codec.parseBke1Header(raw);
+    if (this.headers.size >= 4096) {
+      const oldest = this.headers.keys().next().value;
+      if (oldest !== undefined) this.headers.delete(oldest);
+    }
+    this.headers.set(key, hdr);
+    return hdr;
+  }
+
+  private decryptMetaAndData(key: string, data: Uint8Array, meta: ObjectMeta): GetOutput {
+    if (this.isPlaintextKey(key)) return { data, meta };
+    const hdr = this.codec.parseBke1Header(data);
+    this.headers.set(key, hdr);
+    const pt = this.codec.decryptObjectBke1(this.masterKey, key, data);
+    return { data: pt, meta: { ...meta, size: hdr.plaintext_len } };
+  }
+
+  async get(key: string): Promise<GetOutput> {
+    const out = await this.inner.get(key);
+    return this.decryptMetaAndData(key, out.data, out.meta);
+  }
+
+  async getIfNoneMatch(key: string, etag: string): Promise<ConditionalGet> {
+    const res = await this.inner.getIfNoneMatch(key, etag);
+    if (res.status === "not_modified") return res;
+    return {
+      status: "modified",
+      output: this.decryptMetaAndData(key, res.output.data, res.output.meta),
+    };
+  }
+
+  async getRange(key: string, start: number, end: number): Promise<Uint8Array> {
+    if (this.isPlaintextKey(key)) {
+      return this.inner.getRange(key, start, end);
+    }
+    const hdr = await this.getHeader(key);
+    const span = this.codec.bke1CiphertextRange(hdr, start, end);
+    if (!span) return new Uint8Array(0);
+    const ctSlice = await this.inner.getRange(key, span.ct_start, span.ct_end);
+    return this.codec.decryptBke1FramesRange(this.masterKey, key, hdr, span, ctSlice);
+  }
+
+  async head(key: string): Promise<ObjectMeta> {
+    const meta = await this.inner.head(key);
+    if (this.isPlaintextKey(key)) return meta;
+    const hdr = await this.getHeader(key);
+    return { ...meta, size: hdr.plaintext_len };
+  }
+
+  async put(key: string, data: Uint8Array): Promise<ObjectMeta> {
+    if (this.isPlaintextKey(key)) return this.inner.put(key, data);
+    const ct = this.codec.encryptObjectBke1(this.masterKey, key, data);
+    const meta = await this.inner.put(key, ct);
+    this.headers.set(key, this.codec.parseBke1Header(ct));
+    return { ...meta, size: data.byteLength };
+  }
+
+  async putIfNotExists(key: string, data: Uint8Array): Promise<ObjectMeta> {
+    if (this.isPlaintextKey(key)) return this.inner.putIfNotExists(key, data);
+    const ct = this.codec.encryptObjectBke1(this.masterKey, key, data);
+    const meta = await this.inner.putIfNotExists(key, ct);
+    this.headers.set(key, this.codec.parseBke1Header(ct));
+    return { ...meta, size: data.byteLength };
+  }
+
+  async putIfMatch(key: string, data: Uint8Array, etag: string): Promise<ObjectMeta> {
+    if (this.isPlaintextKey(key)) return this.inner.putIfMatch(key, data, etag);
+    const ct = this.codec.encryptObjectBke1(this.masterKey, key, data);
+    const meta = await this.inner.putIfMatch(key, ct, etag);
+    this.headers.set(key, this.codec.parseBke1Header(ct));
+    return { ...meta, size: data.byteLength };
+  }
+
+  async delete(key: string): Promise<void> {
+    this.headers.delete(key);
+    return this.inner.delete(key);
+  }
+
+  async list(prefix: string): Promise<ObjectMeta[]> {
     return this.inner.list(prefix);
   }
 }

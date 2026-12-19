@@ -3,6 +3,18 @@
   "version": "0.1.0",
   "description": "NAPI-RS native addon for Bucklite (Node, Bun, Deno)",
   "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/berkormanli/bucklite.git",
+    "directory": "bindings/js-native"
+  },
+  "homepage": "https://github.com/berkormanli/bucklite#readme",
+  "bugs": {
+    "url": "https://github.com/berkormanli/bucklite/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "index.js",
   "types": "index.d.ts",
   "files": [
@@ -11,6 +23,7 @@
     "*.node"
   ],
   "napi": {
+    "packageName": "@bucklite/native",
     "binaryName": "bucklite",
     "targets": [
       "aarch64-apple-darwin",
@@ -22,7 +35,9 @@
     ]
   },
   "scripts": {
-    "build": "napi build --platform --release"
+    "build": "napi build --platform --release",
+    "create-npm-dirs": "napi create-npm-dirs",
+    "artifacts": "napi artifacts"
   },
   "devDependencies": {
     "@napi-rs/cli": "^3.12.0"

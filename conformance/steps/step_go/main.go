@@ -9,7 +9,7 @@ import (
 	"log"
 	"net/http"
 
-	bucklite "github.com/bucklite/bucklite-go"
+	bucklite "github.com/berkormanli/bucklite/bindings/go"
 )
 
 func main() {

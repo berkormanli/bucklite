@@ -41,7 +41,7 @@ jobs:
           cache: pnpm
       - uses: oven-sh/setup-bun@v2
       - uses: denoland/setup-deno@v2
-      - run: cargo install wasm-pack --locked
+      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:native
       - run: pnpm build:wasm
@@ -101,7 +101,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: bindings/go/go.mod
-      - run: cargo install wasm-pack --locked
+      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:native && pnpm build:wasm && pnpm build:sdk
       - run: cargo build --release -p bucklite-ffi
@@ -112,3 +112,56 @@ jobs:
           VIRTUAL_ENV="$PWD/bindings/python/.venv" \
             bindings/python/.venv/bin/maturin develop --release --manifest-path bindings/python/Cargo.toml
       - run: pnpm test:conformance
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          MIRIFLAGS="-Zmiri-disable-isolation" \
+            cargo +nightly miri test -p bucklite-core --lib -- crypto format hlc keys lru manifest
+      - run: |
+          RUSTFLAGS="-Z sanitizer=address" \
+            cargo +nightly test --target x86_64-unknown-linux-gnu -p bucklite-ffi -p bucklite-sqlite
+      - run: cargo +nightly check --manifest-path fuzz/Cargo.toml
+
+  minio-integration:
+    runs-on: ubuntu-latest
+    services:
+      minio:
+        image: bitnamilegacy/minio:2025.5.24
+        env:
+          MINIO_ROOT_USER: minioadmin
+          MINIO_ROOT_PASSWORD: minioadmin
+          MINIO_DEFAULT_BUCKETS: bucklite-dev
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd "curl -f http://localhost:9000/minio/health/live || exit 1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - uses: oven-sh/setup-bun@v2
+      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:native && pnpm build:wasm && pnpm build:sdk
+      - run: pnpm test:minio
+      - run: pnpm test:minio:crash
+      - run: pnpm test:minio:bun
